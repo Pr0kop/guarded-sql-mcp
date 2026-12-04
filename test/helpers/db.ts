@@ -9,8 +9,11 @@ export const AGENT_PASSWORD: string = process.env.GSQL_AGENT_PASSWORD ?? DEFAULT
 export const TEST_MASKING_KEY: Buffer = createHash('sha256').update('guarded-sql test masking key').digest();
 export const DATASET: Dataset = generateDataset(DEFAULT_SEED);
 
-export function agentUrl(role: AgentRole): string {
+export function agentUrl(role: AgentRole, database?: string): string {
   const url = new URL(ADMIN_URL);
+  if (database !== undefined) {
+    url.pathname = `/${database}`;
+  }
   url.username = role;
   url.password = AGENT_PASSWORD;
   return url.toString();
