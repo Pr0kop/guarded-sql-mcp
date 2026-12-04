@@ -14,7 +14,8 @@
     "db:up": "docker compose up -d --wait db",
     "db:setup": "tsx src/cli.ts setup",
     "test:unit": "vitest run --project unit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval": "vitest run --config vitest.eval.config.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
