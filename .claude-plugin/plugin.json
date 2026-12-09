@@ -1,0 +1,8 @@
+{
+  "name": "guarded-sql",
+  "description": "Read-only SQL for agents over masked, tenant-isolated PostgreSQL views, with a deterministic security eval.",
+  "version": "0.1.0",
+  "author": { "name": "Bartłomiej Prokopczuk" },
+  "license": "MIT",
+  "keywords": ["mcp", "postgresql", "sql", "security", "masking", "multi-tenant"]
+}
