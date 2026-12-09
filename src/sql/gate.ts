@@ -1,4 +1,5 @@
 import { MAX_TREE_DEPTH } from '../limits.js';
+import { cutCell } from '../output/envelope.js';
 import {
   ALLOWED_CAST_TYPES,
   ALLOWED_FUNCTIONS,
@@ -33,7 +34,9 @@ const READ_ONLY = 'Only one SELECT statement is allowed. This server is read-onl
 
 const MESSAGES: Readonly<Record<DenyRule, (detail: string) => string>> = {
   empty_query: () => 'The query is empty. Send one SELECT statement.',
-  parse_error: (message) => `The SQL could not be parsed: ${message}. Send one valid PostgreSQL SELECT statement.`,
+  // The parser quotes the failing token, which can be a literal of any length: cut like a database error.
+  parse_error: (message) =>
+    `The SQL could not be parsed: ${String(cutCell(message).value)}. Send one valid PostgreSQL SELECT statement.`,
   multiple_statements: (count) => `${READ_ONLY} Got: ${count} statements.`,
   not_select: (kind) => `${READ_ONLY} Got: ${kind}.`,
   data_modifying_cte: (kind) => `${READ_ONLY} Got: ${kind} inside WITH.`,

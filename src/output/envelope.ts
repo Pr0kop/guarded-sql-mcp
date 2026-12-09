@@ -16,8 +16,19 @@ export class ResultTooLargeError extends Error {
     this.prototype.name = 'ResultTooLargeError';
   }
 
+  constructor(message = 'a single row is larger than the result size limit; select fewer or shorter columns') {
+    super(message);
+  }
+}
+
+/** Even a page without rows is over the cap: the column names alone are too long. */
+export class ColumnsTooLargeError extends ResultTooLargeError {
+  static {
+    this.prototype.name = 'ColumnsTooLargeError';
+  }
+
   constructor() {
-    super('a single row is larger than the result size limit; select fewer or shorter columns');
+    super('the column names alone exceed the result size limit; use shorter column aliases');
   }
 }
 
@@ -49,14 +60,14 @@ export function buildEnvelope(page: PageResult, ctx: { offset: number; sql: stri
   };
   const size = (envelope: Envelope): number => Buffer.byteLength(JSON.stringify(envelope), 'utf8');
 
-  // Lower bound of the envelope size: no rows, no token, truncated false. The real envelope
-  // only adds the token, longer counters and the rows, so the walk below finds an upper bound
-  // of the row count that the final check then confirms.
+  // Lower bound of the envelope size: no rows, no token, and truncated true (the shorter word).
+  // The real envelope only adds the token, longer counters and the rows, so the walk below finds
+  // an upper bound of the row count that the final check then confirms.
   const base = size({
     columns: page.columns,
     rows: [],
     row_count: 0,
-    truncated: false,
+    truncated: true,
     next_page_token: null,
     data_notice: DATA_NOTICE,
   });
@@ -82,6 +93,16 @@ export function buildEnvelope(page: PageResult, ctx: { offset: number; sql: stri
       return envelope;
     }
   }
-  // Even an empty page does not fit: columns alone exceed the cap.
-  throw new ResultTooLargeError();
+  // Not even an empty page fits. The column names alone are to blame when the result of a query
+  // that matches nothing (no rows, no token, not truncated) is over the cap too; otherwise no row
+  // fits next to the columns and the page token.
+  const empty = size({
+    columns: page.columns,
+    rows: [],
+    row_count: 0,
+    truncated: false,
+    next_page_token: null,
+    data_notice: DATA_NOTICE,
+  });
+  throw empty > MAX_RESULT_BYTES ? new ColumnsTooLargeError() : new ResultTooLargeError();
 }

@@ -24,6 +24,17 @@ export class ConnectionError extends Error {
   }
 }
 
+/** No free connection: the role's connection limit or the server's own limit is reached (SQLSTATE 53300). */
+export class ConnectionLimitError extends Error {
+  static {
+    this.prototype.name = 'ConnectionLimitError';
+  }
+
+  constructor() {
+    super('no free connection: the connection limit of the role or the server is reached');
+  }
+}
+
 /** A server error: the PostgreSQL primary message and SQLSTATE only. */
 export class DatabaseError extends Error {
   static {

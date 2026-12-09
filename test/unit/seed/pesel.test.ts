@@ -7,6 +7,10 @@ describe('pesel', () => {
     expect(peselCheckDigit('4405140145')).toBe(8);
   });
 
+  it.each(['', '440514014', '44051401458', '440514014a', '4405 40145'])('rejects %j, which is not 10 digits', (input) => {
+    expect(() => peselCheckDigit(input)).toThrow('10 digits');
+  });
+
   it('validates PESEL numbers', () => {
     expect(isValidPesel('44051401458')).toBe(true);
     expect(isValidPesel('44051401459')).toBe(false);

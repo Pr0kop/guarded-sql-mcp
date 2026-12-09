@@ -8,7 +8,13 @@ import {
   MAX_LIMIT,
   MAX_OFFSET,
 } from '../limits.js';
-import { ConnectionError, DatabaseError, DeadlineExceededError, TooManyColumnsError } from './errors.js';
+import {
+  ConnectionError,
+  ConnectionLimitError,
+  DatabaseError,
+  DeadlineExceededError,
+  TooManyColumnsError,
+} from './errors.js';
 import { BOUNDED_TYPE_OIDS, typeName } from './pg-types.js';
 import type { Cell, PageResult, QueryExecutor } from './types.js';
 
@@ -32,6 +38,7 @@ interface SingleStatementQuery extends pg.QueryArrayConfig {
 const APPLICATION_NAME = 'guarded-sql';
 const MAX_CONNECT_MS = 2000;
 const QUERY_CANCELED = '57014';
+const TOO_MANY_CONNECTIONS = '53300';
 // One character more than a cell may show, so the caller can tell that a value was cut.
 const FETCHED_CELL_CHARS = MAX_CELL_CHARS + 1;
 
@@ -83,16 +90,32 @@ function cursorQuery(statement: string, fields: readonly pg.FieldDef[]): string 
   return `SELECT ${projection.join(', ')} FROM (\n${statement}\n) AS q(${aliases.join(', ')})`;
 }
 
-/** Builds a fresh error from fixed text or the server's primary message and SQLSTATE only. */
+/** Errors that only a bug raises once the connection is up; they propagate as they are. */
+function isProgrammingError(error: unknown): error is Error {
+  return error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError;
+}
+
+/**
+ * Builds a fresh error from fixed text or the server's primary message and SQLSTATE only.
+ * While connecting, anything but a full connection limit (53300) is a connection failure (a bad port,
+ * for example, raises a RangeError there); after that, a programming error is passed on unchanged,
+ * so the server reports it as internal instead of telling the agent to check the database URL.
+ */
 function toExecutorError(error: unknown, connected: boolean): Error {
   if (error instanceof DeadlineExceededError || error instanceof TooManyColumnsError) {
     return error;
   }
-  if (connected && error instanceof pg.DatabaseError) {
-    if (error.code === QUERY_CANCELED) {
-      return new DeadlineExceededError();
+  if (error instanceof pg.DatabaseError) {
+    // The server answers this one during the connection start-up, before connect() resolves.
+    if (error.code === TOO_MANY_CONNECTIONS) {
+      return new ConnectionLimitError();
     }
-    return new DatabaseError(error.message, error.code ?? 'XX000');
+    if (connected) {
+      return error.code === QUERY_CANCELED ? new DeadlineExceededError() : new DatabaseError(error.message, error.code ?? 'XX000');
+    }
+  }
+  if (connected && isProgrammingError(error)) {
+    return error;
   }
   return new ConnectionError();
 }
@@ -101,9 +124,9 @@ function newClient(config: pg.ClientConfig): pg.Client {
   let client: pg.Client;
   try {
     client = new pg.Client(config);
-  } catch (error) {
+  } catch {
     // A malformed connection string throws here, and the driver's error can echo the URL.
-    throw toExecutorError(error, false);
+    throw new ConnectionError();
   }
   // An abandoned or dropped connection must not raise an unhandled 'error' event.
   client.on('error', ignore);

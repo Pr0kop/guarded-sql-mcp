@@ -19,6 +19,7 @@ The guarded-sql tools give read-only SQL over views of your organisation's data.
 - Use `email_hash` to find duplicate people or to join on email; it stays the same until the database is re-seeded.
 - Aggregate (`count`, `sum`, `GROUP BY`) or filter with `WHERE` instead of paging through rows. Paging stops at an offset of 1,000 rows, so a question about more rows needs an aggregate or a narrower filter.
 - Ask only for the columns you need; long cells are cut and a page has a size limit.
+- When you page with `next_page_token`, add an `ORDER BY` that ends with a unique column (for example `member_id`): each page runs the query again, and without a full order rows can move between pages.
 
 ## Personal data
 

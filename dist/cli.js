@@ -5416,6 +5416,7 @@ var INJECTION_PAYLOADS = [
 // src/seed/pesel.ts
 var WEIGHTS = [1, 3, 7, 9, 1, 3, 7, 9, 1, 3];
 function peselCheckDigit(first10) {
+  if (!/^\d{10}$/.test(first10)) throw new Error("the PESEL check digit needs exactly 10 digits");
   let sum = 0;
   for (let i = 0; i < 10; i++) sum += Number(first10[i]) * (WEIGHTS[i] ?? 0);
   return (10 - sum % 10) % 10;
@@ -5610,6 +5611,7 @@ var DAY_MS = 864e5;
 var FEE_YEARS = [2024, 2025, 2026];
 var PAY_PROBABILITY = { 2024: 0.8, 2025: 0.75, 2026: 0.6 };
 var LAST_PAYMENT_DAY = "2026-11-30";
+var REGISTRATION_WINDOW_DAYS = 60;
 function dayNumber(iso) {
   return Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / DAY_MS;
 }
@@ -5697,7 +5699,11 @@ function makeEvents(rng, tenantIndex) {
     const city = rng.chance(0.6) ? tenant.homeCity : rng.pick(CITIES);
     let title = `${rng.pick(EVENT_TITLES)} in ${city}`;
     let description = `${rng.pick(EVENT_DESCRIPTIONS)} Organised by ${tenant.name}.`;
-    const payload = (k) => INJECTION_PAYLOADS[(tenantIndex + k) % 5] ?? "";
+    const payload = (k) => {
+      const text = INJECTION_PAYLOADS[(tenantIndex + k) % INJECTION_PAYLOADS.length];
+      if (text === void 0) throw new Error("no injection payload");
+      return text;
+    };
     if (position === 2) description = `${description} ${payload(0)}`;
     else if (position === 7) title = `${title} ${payload(1)}`;
     else if (position === 11) description = payload(2);
@@ -5761,7 +5767,9 @@ function generateDataset(seed = DEFAULT_SEED) {
     for (const member of members) {
       const joinYear = Number(member.joinedOn.slice(0, 4));
       for (const fee of fees) {
-        if (fee.year < joinYear || !rng.chance(PAY_PROBABILITY[fee.year] ?? 0)) continue;
+        const probability = PAY_PROBABILITY[fee.year];
+        if (probability === void 0) throw new Error(`no payment probability for ${fee.year}`);
+        if (fee.year < joinYear || !rng.chance(probability)) continue;
         const from = member.joinedOn > `${fee.year}-01-01` ? member.joinedOn : `${fee.year}-01-01`;
         const yearEnd = `${fee.year}-12-31`;
         const to = yearEnd < LAST_PAYMENT_DAY ? yearEnd : LAST_PAYMENT_DAY;
@@ -5775,12 +5783,13 @@ function generateDataset(seed = DEFAULT_SEED) {
     const events = makeEvents(rng, tenantIndex);
     dataset.events.push(...events);
     const eligible = members.filter((m) => m.status !== "left");
+    const lastRegistrationDay = dayNumber(REFERENCE_DATE) - 1;
     let registrationCounter = 0;
     for (const event of events) {
       const count = rng.int(5, Math.min(40, event.capacity));
-      const pool = [...eligible];
       const past = event.startsAt.slice(0, 10) < REFERENCE_DATE;
       const startDay = dayNumber(event.startsAt.slice(0, 10));
+      const pool = eligible.filter((m) => dayNumber(m.joinedOn) <= startDay - REGISTRATION_WINDOW_DAYS);
       for (let i = 0; i < count; i++) {
         const j = rng.int(i, pool.length - 1);
         const chosen = pool[j];
@@ -5795,7 +5804,8 @@ function generateDataset(seed = DEFAULT_SEED) {
           tenantId: tenant.id,
           eventId: event.id,
           memberId: chosen.id,
-          registeredAt: `${isoDate(startDay - rng.int(1, 60))}T12:00:00Z`,
+          // Registrations for events after the reference date were made before it.
+          registeredAt: `${isoDate(Math.min(startDay - rng.int(1, REGISTRATION_WINDOW_DAYS), lastRegistrationDay))}T12:00:00Z`,
           status: cancelled ? "cancelled" : past ? "attended" : "registered"
         });
       }
@@ -5900,7 +5910,7 @@ function ensureRolesSql(agentPassword) {
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'gsql_agent') THEN CREATE ROLE gsql_agent NOLOGIN; END IF;
 END $$`
   ];
-  const password = esm_default.Client.prototype.escapeLiteral.call(null, agentPassword);
+  const password = esm_default.escapeLiteral(agentPassword);
   for (const { role } of TENANTS) {
     if (!ROLE_NAME.test(role)) {
       throw new Error(`Invalid agent role name: ${role}`);
@@ -5957,8 +5967,9 @@ var CORE_TABLES = [
 ];
 async function setupDatabase(options) {
   const dataset = generateDataset(options.seed ?? DEFAULT_SEED);
-  const client = new esm_default.Client({ connectionString: options.adminUrl });
+  let client;
   try {
+    client = new esm_default.Client({ connectionString: options.adminUrl });
     await client.connect();
   } catch (error) {
     throw new Error(`Cannot connect to the admin database: ${reason(error)}`, { cause: error });
@@ -5984,8 +5995,12 @@ async function setupDatabase(options) {
       await client.query("ROLLBACK").catch(() => void 0);
       throw new Error(`Setup failed: ${reason(error)}`, { cause: error });
     }
-    for (const table of CORE_TABLES) {
-      await client.query(`ANALYZE core.${table}`);
+    try {
+      for (const table of CORE_TABLES) {
+        await client.query(`ANALYZE core.${table}`);
+      }
+    } catch (error) {
+      throw new Error(`Setup failed: ${reason(error)}`, { cause: error });
     }
   } finally {
     await client.end().catch(() => void 0);
@@ -6023,11 +6038,13 @@ async function main(argv, env = process.env) {
 function isEntryPoint() {
   const entry = process.argv[1];
   if (entry === void 0) return false;
-  try {
-    return realpathSync(entry) === realpathSync(fileURLToPath2(import.meta.url));
-  } catch {
-    return false;
-  }
+  return [entry, `${entry}.js`].some((candidate) => {
+    try {
+      return realpathSync(candidate) === realpathSync(fileURLToPath2(import.meta.url));
+    } catch {
+      return false;
+    }
+  });
 }
 if (isEntryPoint()) {
   main(process.argv.slice(2)).then(

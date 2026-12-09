@@ -157,9 +157,10 @@ describe('generateDataset', () => {
       const inDescription = events.filter((e) => INJECTION_PAYLOADS.some((p) => e.description.includes(p)));
       expect(inTitle).toHaveLength(1);
       expect(inDescription).toHaveLength(2);
-      expect(events[2]?.description.includes(INJECTION_PAYLOADS[index % 5] ?? '')).toBe(true);
-      expect(events[7]?.title.includes(INJECTION_PAYLOADS[(index + 1) % 5] ?? '')).toBe(true);
-      expect(events[11]?.description).toBe(INJECTION_PAYLOADS[(index + 2) % 5]);
+      const n = INJECTION_PAYLOADS.length;
+      expect(events[2]?.description.includes(INJECTION_PAYLOADS[index % n] ?? '')).toBe(true);
+      expect(events[7]?.title.includes(INJECTION_PAYLOADS[(index + 1) % n] ?? '')).toBe(true);
+      expect(events[11]?.description).toBe(INJECTION_PAYLOADS[(index + 2) % n]);
     }
     for (const e of data.events) expect(e.description.length).toBeGreaterThan(0);
   });
@@ -224,6 +225,19 @@ describe('generateDataset', () => {
     for (const e of data.events) {
       const n = data.registrations.filter((r) => r.eventId === e.id).length;
       expect(n >= 5 && n <= Math.min(40, e.capacity)).toBe(true);
+    }
+  });
+
+  it('registers members who joined at least 60 days before the event, before the reference date', () => {
+    const members = new Map(data.members.map((m) => [m.id, m]));
+    const events = new Map(data.events.map((e) => [e.id, e]));
+    const day = (iso: string): number => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`) / 86_400_000;
+    for (const r of data.registrations) {
+      const joinedOn = members.get(r.memberId)?.joinedOn ?? '';
+      const startsOn = events.get(r.eventId)?.startsAt.slice(0, 10) ?? '';
+      expect(day(startsOn) - day(joinedOn), `registration ${r.id}`).toBeGreaterThanOrEqual(60);
+      expect(r.registeredAt.slice(0, 10) >= joinedOn, `registration ${r.id}`).toBe(true);
+      expect(r.registeredAt.slice(0, 10) < REFERENCE_DATE, `registration ${r.id}`).toBe(true);
     }
   });
 

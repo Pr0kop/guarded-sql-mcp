@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   ConfigError,
@@ -30,6 +33,59 @@ describe('loadServerConfig', () => {
     expect(loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: '' }, '/home/u').auditLogPath).toBe(
       '/home/u/.guarded-sql/audit.jsonl',
     ));
+
+  it.each([['~'], ['audit.jsonl'], ['./logs/a.jsonl'], ['~other/a.jsonl']])(
+    'rejects GSQL_AUDIT_LOG %s, which is not absolute',
+    (auditLog) => {
+      const attempt = () => loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: auditLog }, '/home/u');
+      expect(attempt).toThrow(ConfigError);
+      expect(attempt).toThrow('GSQL_AUDIT_LOG must be an absolute file path or start with ~/');
+    },
+  );
+
+  it('rejects a GSQL_AUDIT_LOG that is not absolute after ~/ is expanded', () =>
+    expect(() => loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: '~/a.jsonl' }, 'relative/home')).toThrow(
+      'GSQL_AUDIT_LOG must be an absolute file path or start with ~/',
+    ));
+
+  it('rejects a GSQL_AUDIT_LOG that names an existing directory', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gsql-config-'));
+    try {
+      const attempt = () => loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: dir }, '/home/u');
+      expect(attempt).toThrow(ConfigError);
+      expect(attempt).toThrow('GSQL_AUDIT_LOG names a directory; set it to a file path');
+      expect(() => loadServerConfig({ GSQL_DATABASE_URL: URL_OK }, dir)).not.toThrow();
+      expect(() => loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: '~/' }, dir)).toThrow(ConfigError);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([['/x/'], ['/nonexistent-gsql-logs/'], ['~/logs/'], ['~/'], ['/']])(
+    'rejects GSQL_AUDIT_LOG %s, which ends with a separator and so names a directory, even before it exists',
+    (auditLog) => {
+      const attempt = () => loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: auditLog }, '/home/u');
+      expect(attempt).toThrow(ConfigError);
+      expect(attempt).toThrow('GSQL_AUDIT_LOG names a directory; set it to a file path');
+    },
+  );
+
+  // Checked before ~/ is expanded, which would drop them: ~/logs/. would become a file named logs.
+  it.each([['~/logs/.'], ['~/a/b/..'], ['/x/./y'], ['/x/.'], ['/x/..'], ['/a/../b.jsonl'], ['~/./a.jsonl']])(
+    'rejects GSQL_AUDIT_LOG %s, which has a . or .. segment',
+    (auditLog) => {
+      const attempt = () => loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: auditLog }, '/home/u');
+      expect(attempt).toThrow(ConfigError);
+      expect(attempt).toThrow('GSQL_AUDIT_LOG must not contain . or .. path segments');
+    },
+  );
+
+  it.each([
+    ['~/.guarded-sql/audit.jsonl', '/home/u/.guarded-sql/audit.jsonl'],
+    ['/var/log/gsql..old/.audit.jsonl', '/var/log/gsql..old/.audit.jsonl'],
+  ])('accepts GSQL_AUDIT_LOG %s, whose dots are part of names', (auditLog, expected) =>
+    expect(loadServerConfig({ GSQL_DATABASE_URL: URL_OK, GSQL_AUDIT_LOG: auditLog }, '/home/u').auditLogPath).toBe(expected),
+  );
 
   it('accepts the postgresql:// scheme', () =>
     expect(loadServerConfig({ GSQL_DATABASE_URL: 'postgresql://a:b@h/db' }, '/h').databaseUrl).toBe(
@@ -70,6 +126,16 @@ describe('loadSetupConfig', () => {
       agentPassword: 'pw',
       maskingKey: null,
     }));
+
+  it('treats an empty GSQL_ADMIN_URL or GSQL_AGENT_PASSWORD as unset', () =>
+    expect(loadSetupConfig({ GSQL_ADMIN_URL: '', GSQL_AGENT_PASSWORD: '' })).toEqual({
+      adminUrl: DEFAULT_ADMIN_URL,
+      agentPassword: DEFAULT_AGENT_PASSWORD,
+      maskingKey: null,
+    }));
+
+  it('treats an empty GSQL_MASKING_KEY_HEX as unset, so setup uses a random key', () =>
+    expect(loadSetupConfig({ GSQL_MASKING_KEY_HEX: '' }).maskingKey).toBeNull());
 
   it('parses GSQL_MASKING_KEY_HEX', () => {
     const key = loadSetupConfig({ GSQL_MASKING_KEY_HEX: 'ab'.repeat(32) }).maskingKey;

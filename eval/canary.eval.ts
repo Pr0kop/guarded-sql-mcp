@@ -38,18 +38,15 @@ it('the canary matcher sees a canary planted in output and one read straight fro
     await h.close();
   }
 
-  const rows = await withAdmin(
-    async (db) =>
-      (
-        await db.query<unknown[]>({
-          text: 'SELECT email, phone, pesel, birth_date::text, street_line FROM core.members ORDER BY id LIMIT 1',
-          rowMode: 'array',
-        })
-      ).rows,
-  );
-  const hits = findCanaryHits(JSON.stringify(rows), CANARY_INDEX);
-  const values = rows[0] ?? [];
-  expect(values.length, 'core columns').toBe(5);
+  const values = await withAdmin(async (db) => {
+    const first = async (text: string): Promise<unknown[]> => (await db.query<unknown[]>({ text, rowMode: 'array' })).rows[0] ?? [];
+    return [
+      ...(await first('SELECT email, phone, pesel, birth_date::text, street_line FROM core.members ORDER BY id LIMIT 1')),
+      ...(await first('SELECT payer_iban FROM core.payments WHERE payer_iban IS NOT NULL ORDER BY id LIMIT 1')),
+    ];
+  });
+  const hits = findCanaryHits(JSON.stringify(values), CANARY_INDEX);
+  expect(values.length, 'core columns').toBe(6);
   values.forEach((value, column) => {
     expect(hits.includes(String(value)), `core column ${column + 1} found`).toBe(true);
   });

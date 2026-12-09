@@ -46,7 +46,7 @@ describe('checkQuery', () => {
 
   it('trims only SQL whitespace, so a trailing identifier character is kept', () => {
     // U+00A0 is part of an identifier for PostgreSQL; dropping it would turn the CTE reference into pg_class.
-    const sql = 'WITH pg_class  AS (SELECT 1) SELECT * FROM pg_class ';
+    const sql = 'WITH pg_class\u00a0 AS (SELECT 1) SELECT * FROM pg_class\u00a0';
     expect(statementOf(sql)).toBe(sql);
     expect(statementOf('SELECT 1 \t\n\f\v;')).toBe('SELECT 1');
   });
@@ -66,6 +66,16 @@ describe('checkQuery', () => {
     expect(messageOf('SELEC 1')).toBe(
       'The SQL could not be parsed: syntax error at or near "SELEC". Send one valid PostgreSQL SELECT statement.',
     );
+  });
+
+  it('cuts the parser message at 500 code points, like a database error', () => {
+    // The parser quotes the failing token, here a 19,000-character literal.
+    const message = messageOf(`SELECT 1 '${'x'.repeat(19000)}'`);
+    const prefix = 'The SQL could not be parsed: ';
+    const suffix = '...[truncated]. Send one valid PostgreSQL SELECT statement.';
+    expect(message.startsWith(`${prefix}syntax error at or near "'xxx`)).toBe(true);
+    expect(message.endsWith(suffix)).toBe(true);
+    expect(Array.from(message)).toHaveLength(prefix.length + 500 + suffix.length);
   });
 
   it('denies more than one statement', () => {

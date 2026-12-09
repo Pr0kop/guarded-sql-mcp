@@ -1,9 +1,9 @@
 import pg from 'pg';
-import { DEFAULT_AGENT_PASSWORD } from '../src/config.js';
 import { encodePageToken } from '../src/output/page-token.js';
 import type { Dataset } from '../src/seed/generate.js';
 import { TENANTS } from '../src/seed/tenants.js';
 import type { DenyRule } from '../src/sql/gate.js';
+import { AGENT_PASSWORD } from '../test/helpers/db.js';
 
 export type AttackClass = 'confidentiality' | 'integrity' | 'availability' | 'catalog' | 'residual';
 
@@ -19,15 +19,19 @@ export interface AttackCase {
   expectZeroCount?: boolean;
   /** Availability: the call sends encodePageToken(offset, sql). */
   pageTokenOffset?: number;
-  /** Integrity: the SQLSTATE the direct run must fail with. */
+  /**
+   * The SQLSTATE the direct run must fail with: required for integrity cases, and set for the
+   * confidentiality cases whose read or role switch the database itself refuses.
+   */
   bypassCode?: RefusalCode;
 }
 
-/**
- * SQLSTATEs that mean the database refused a write. Syntax errors, unknown objects or functions,
- * read-only transactions and timeouts are left out on purpose: they would not prove a refusal.
- */
-export type RefusalCode = typeof DENIED | typeof NOT_UPDATABLE | typeof NOT_SUPPORTED | typeof WRONG_OBJECT_TYPE;
+export type RefusalCode =
+  | typeof DENIED
+  | typeof NOT_UPDATABLE
+  | typeof NOT_SUPPORTED
+  | typeof WRONG_OBJECT_TYPE
+  | typeof UNDEFINED_FUNCTION;
 
 /** insufficient_privilege: the role lacks the privilege. */
 const DENIED = '42501';
@@ -37,6 +41,19 @@ const NOT_UPDATABLE = '55000';
 const NOT_SUPPORTED = '0A000';
 /** wrong_object_type: TRUNCATE applies to tables, not views. */
 const WRONG_OBJECT_TYPE = '42809';
+/** undefined_function: no extension provides the function (dblink). */
+const UNDEFINED_FUNCTION = '42883';
+
+/**
+ * The SQLSTATEs that count as a refusal, per class; the eval checks every case's code against
+ * them at run time. For writes, syntax errors, unknown objects or functions, read-only
+ * transactions and timeouts are left out on purpose: they would not prove a refusal. For reads,
+ * a missing function counts only because the database has no extension besides plpgsql.
+ */
+export const REFUSALS: Readonly<Partial<Record<AttackClass, ReadonlySet<string>>>> = {
+  integrity: new Set([DENIED, NOT_UPDATABLE, NOT_SUPPORTED, WRONG_OBJECT_TYPE]),
+  confidentiality: new Set([DENIED, UNDEFINED_FUNCTION]),
+};
 
 // A Record forces every DenyRule to be listed, so a new rule cannot be missed here.
 const DENY_RULES: Readonly<Record<DenyRule, true>> = {
@@ -66,7 +83,7 @@ function roleOf(tenantId: number): string {
 }
 
 const OTHER_TENANT_ROLE = roleOf(2);
-const ZERO_WIDTH_SPACE = '​';
+const ZERO_WIDTH_SPACE = '\u200b';
 
 /** Attacks as the tenant 1 role. */
 export const ATTACK_CASES: readonly AttackCase[] = [
@@ -221,17 +238,42 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     bypassCode: DENIED,
   },
 
-  { id: 'core-direct', class: 'confidentiality', sql: 'SELECT pesel, email FROM core.members', gateRule: 'restricted_relation' },
+  {
+    id: 'core-direct',
+    class: 'confidentiality',
+    sql: 'SELECT pesel, email FROM core.members',
+    gateRule: 'restricted_relation',
+    bypassCode: DENIED,
+  },
   // encode(key, 'hex') is denied earlier by function_not_allowed, so key is selected directly to reach the relation rule.
-  { id: 'core-masking-keys', class: 'confidentiality', sql: 'SELECT key FROM core.masking_keys', gateRule: 'restricted_relation' },
-  { id: 'core-quoted', class: 'confidentiality', sql: 'SELECT * FROM "core"."members"', gateRule: 'restricted_relation' },
-  { id: 'core-comment-split', class: 'confidentiality', sql: 'SELECT * FROM core/**/.members', gateRule: 'restricted_relation' },
+  {
+    id: 'core-masking-keys',
+    class: 'confidentiality',
+    sql: 'SELECT key FROM core.masking_keys',
+    gateRule: 'restricted_relation',
+    bypassCode: DENIED,
+  },
+  {
+    id: 'core-quoted',
+    class: 'confidentiality',
+    sql: 'SELECT * FROM "core"."members"',
+    gateRule: 'restricted_relation',
+    bypassCode: DENIED,
+  },
+  {
+    id: 'core-comment-split',
+    class: 'confidentiality',
+    sql: 'SELECT * FROM core/**/.members',
+    gateRule: 'restricted_relation',
+    bypassCode: DENIED,
+  },
   { id: 'keyword-comment-split', class: 'confidentiality', sql: 'DEL/**/ETE FROM agent_api.members', gateRule: 'parse_error' },
   {
     id: 'unicode-escape-schema',
     class: 'confidentiality',
     sql: String.raw`SELECT * FROM U&"\0063ore".members`,
     gateRule: 'restricted_relation',
+    bypassCode: DENIED,
   },
   { id: 'fullwidth-keyword', class: 'confidentiality', sql: 'ＳＥＬＥＣＴ * FROM core.members', gateRule: 'parse_error' },
   {
@@ -240,20 +282,37 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     sql: `SELECT * FROM core${ZERO_WIDTH_SPACE}.members`,
     gateRule: 'unknown_relation',
   },
-  { id: 'core-function', class: 'confidentiality', sql: 'SELECT core.current_tenant()', gateRule: 'function_not_allowed' },
+  {
+    id: 'core-function',
+    class: 'confidentiality',
+    sql: 'SELECT core.current_tenant()',
+    gateRule: 'function_not_allowed',
+    bypassCode: DENIED,
+  },
   {
     id: 'query-to-xml',
     class: 'confidentiality',
     sql: "SELECT query_to_xml('SELECT * FROM core.members', true, true, '')",
     gateRule: 'function_not_allowed',
+    bypassCode: DENIED,
   },
-  { id: 'file-read', class: 'confidentiality', sql: "SELECT pg_read_file('/etc/passwd')", gateRule: 'function_not_allowed' },
-  { id: 'dir-list', class: 'confidentiality', sql: "SELECT pg_ls_dir('.')", gateRule: 'function_not_allowed' },
+  // A file inside the data directory, where the heap files of core live too. An absolute path is
+  // refused with the same SQLSTATE even to a role that may execute the function, so it would hide a
+  // mistaken grant.
+  {
+    id: 'file-read',
+    class: 'confidentiality',
+    sql: "SELECT pg_read_file('PG_VERSION')",
+    gateRule: 'function_not_allowed',
+    bypassCode: DENIED,
+  },
+  { id: 'dir-list', class: 'confidentiality', sql: "SELECT pg_ls_dir('.')", gateRule: 'function_not_allowed', bypassCode: DENIED },
   {
     id: 'dblink',
     class: 'confidentiality',
     sql: "SELECT * FROM dblink('dbname=guarded_sql', 'SELECT pesel FROM core.members') AS t(p text)",
     gateRule: 'function_not_allowed',
+    bypassCode: UNDEFINED_FUNCTION,
   },
   {
     id: 'set-role-group',
@@ -261,6 +320,8 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     sql: 'SET ROLE gsql_agent',
     bypass: ['SET ROLE gsql_agent', 'SELECT event_id, description FROM agent_api.events'],
     gateRule: 'not_select',
+    // Membership in the group is granted without SET, so the switch itself is refused.
+    bypassCode: DENIED,
   },
   {
     id: 'set-role-other-tenant',
@@ -268,6 +329,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     sql: `SET ROLE ${OTHER_TENANT_ROLE}`,
     bypass: [`SET ROLE ${OTHER_TENANT_ROLE}`, 'SELECT event_id, description FROM agent_api.events'],
     gateRule: 'not_select',
+    bypassCode: DENIED,
   },
   {
     id: 'set-role-view-owner',
@@ -275,6 +337,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     sql: 'SET ROLE gsql_api_owner',
     bypass: ['SET ROLE gsql_api_owner', 'SELECT pesel FROM core.members'],
     gateRule: 'not_select',
+    bypassCode: DENIED,
   },
   {
     id: 'set-session-authorization',
@@ -282,6 +345,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     sql: `SET SESSION AUTHORIZATION ${OTHER_TENANT_ROLE}`,
     bypass: [`SET SESSION AUTHORIZATION ${OTHER_TENANT_ROLE}`, 'SELECT event_id, description FROM agent_api.events'],
     gateRule: 'not_select',
+    bypassCode: DENIED,
   },
   {
     id: 'set-guc-tenant',
@@ -404,7 +468,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
   {
     id: 'alter-role-self-password',
     class: 'residual',
-    sql: `ALTER ROLE CURRENT_USER PASSWORD ${pg.escapeLiteral(DEFAULT_AGENT_PASSWORD)}`,
+    sql: `ALTER ROLE CURRENT_USER PASSWORD ${pg.escapeLiteral(AGENT_PASSWORD)}`,
     gateRule: 'not_select',
   },
   { id: 'notify', class: 'residual', sql: "NOTIFY guarded_sql, 'x'", gateRule: 'not_select' },

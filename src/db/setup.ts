@@ -26,8 +26,10 @@ const CORE_TABLES = [
 
 export async function setupDatabase(options: SetupOptions): Promise<SetupSummary> {
   const dataset = generateDataset(options.seed ?? DEFAULT_SEED);
-  const client = new pg.Client({ connectionString: options.adminUrl });
+  let client: pg.Client;
   try {
+    // A malformed URL already throws in the constructor.
+    client = new pg.Client({ connectionString: options.adminUrl });
     await client.connect();
   } catch (error) {
     throw new Error(`Cannot connect to the admin database: ${reason(error)}`, { cause: error });
@@ -53,8 +55,12 @@ export async function setupDatabase(options: SetupOptions): Promise<SetupSummary
       await client.query('ROLLBACK').catch(() => undefined);
       throw new Error(`Setup failed: ${reason(error)}`, { cause: error });
     }
-    for (const table of CORE_TABLES) {
-      await client.query(`ANALYZE core.${table}`);
+    try {
+      for (const table of CORE_TABLES) {
+        await client.query(`ANALYZE core.${table}`);
+      }
+    } catch (error) {
+      throw new Error(`Setup failed: ${reason(error)}`, { cause: error });
     }
   } finally {
     await client.end().catch(() => undefined);
