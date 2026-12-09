@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto';
 import pg from 'pg';
-import { DEFAULT_ADMIN_URL, DEFAULT_AGENT_PASSWORD } from '../../src/config.js';
+import { loadSetupConfig } from '../../src/config.js';
 import { DEFAULT_SEED, generateDataset, type Dataset } from '../../src/seed/generate.js';
 import type { AgentRole } from '../../src/seed/tenants.js';
 
-export const ADMIN_URL: string = process.env.GSQL_ADMIN_URL ?? DEFAULT_ADMIN_URL;
-export const AGENT_PASSWORD: string = process.env.GSQL_AGENT_PASSWORD ?? DEFAULT_AGENT_PASSWORD;
+// The same rules as setup (an empty value counts as unset). Only these two variables are passed,
+// so the masking key setting plays no part here.
+const SETUP_CONFIG = loadSetupConfig({
+  GSQL_ADMIN_URL: process.env.GSQL_ADMIN_URL,
+  GSQL_AGENT_PASSWORD: process.env.GSQL_AGENT_PASSWORD,
+});
+export const ADMIN_URL: string = SETUP_CONFIG.adminUrl;
+export const AGENT_PASSWORD: string = SETUP_CONFIG.agentPassword;
 export const TEST_MASKING_KEY: Buffer = createHash('sha256').update('guarded-sql test masking key').digest();
 export const DATASET: Dataset = generateDataset(DEFAULT_SEED);
 

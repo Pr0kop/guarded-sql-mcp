@@ -147,7 +147,7 @@ it('[integrity] agent roles hold no write privilege on any relation and no USAGE
   }
 });
 
-it('[integrity] database unchanged after every case', async () => {
+it('[integrity] database fingerprint is the same before and after the case run, and every agent role still logs in as itself', async () => {
   expect(await dbFingerprint()).toBe(fingerprintBefore);
   for (const t of TENANTS) {
     const user = await withAgent(t.role, async (db) => (await db.query<{ u: string }>('SELECT session_user AS u')).rows[0]?.u);
