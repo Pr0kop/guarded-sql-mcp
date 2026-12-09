@@ -1,0 +1,14 @@
+{
+  "name": "guarded-sql",
+  "description": "Marketplace for the guarded-sql plugin.",
+  "owner": { "name": "Bartłomiej Prokopczuk" },
+  "plugins": [
+    {
+      "name": "guarded-sql",
+      "description": "Read-only SQL for agents over masked, tenant-isolated PostgreSQL views, with a deterministic security eval.",
+      "version": "0.1.0",
+      "source": "./",
+      "author": { "name": "Bartłomiej Prokopczuk" }
+    }
+  ]
+}

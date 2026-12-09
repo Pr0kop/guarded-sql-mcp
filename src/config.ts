@@ -1,5 +1,6 @@
+import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, sep } from 'node:path';
 
 export class ConfigError extends Error {}
 
@@ -32,12 +33,43 @@ export function loadServerConfig(env: NodeJS.ProcessEnv, homeDir: string = homed
   let auditLogPath: string;
   if (auditLog === undefined || auditLog === '') {
     auditLogPath = join(homeDir, '.guarded-sql', 'audit.jsonl');
-  } else if (auditLog === '~' || auditLog.startsWith('~/')) {
-    auditLogPath = join(homeDir, auditLog.slice(1));
+  } else if (auditLog.startsWith('~/')) {
+    auditLogPath = join(homeDir, auditLog.slice(2));
   } else {
     auditLogPath = auditLog;
   }
+  // A relative path would follow the directory the client starts the server in.
+  if (!isAbsolute(auditLogPath)) {
+    throw new ConfigError('GSQL_AUDIT_LOG must be an absolute file path or start with ~/');
+  }
+  if (auditLog !== undefined && auditLog !== '') checkAuditLogSegments(auditLog);
+  if (isDirectory(auditLogPath)) {
+    throw new ConfigError('GSQL_AUDIT_LOG names a directory; set it to a file path');
+  }
   return { databaseUrl, auditLogPath };
+}
+
+// On POSIX, `\` is an ordinary file name character.
+const SEPARATORS = sep === '/' ? '/' : /[\\/]/;
+
+/** Checks the value as written: expanding `~/` normalises `~/logs/.` into a file named `logs`. */
+function checkAuditLogSegments(value: string): void {
+  const segments = value.split(SEPARATORS);
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new ConfigError('GSQL_AUDIT_LOG must not contain . or .. path segments');
+  }
+  if (segments.at(-1) === '') {
+    throw new ConfigError('GSQL_AUDIT_LOG names a directory; set it to a file path');
+  }
+}
+
+/** False also when the path cannot be checked: writing the log then fails, and calls fail closed. */
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
 }
 
 export function loadSetupConfig(env: NodeJS.ProcessEnv): SetupConfig {
