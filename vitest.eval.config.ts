@@ -7,5 +7,8 @@ export default defineConfig({
     setupFiles: ['test/setup-parser.ts'],
     fileParallelism: false,
     testTimeout: 60000,
+    ...(process.env.GITHUB_ACTIONS === 'true'
+      ? { reporters: ['default', ['github-actions', { displayAnnotations: false }]] }
+      : {}),
   },
 });
