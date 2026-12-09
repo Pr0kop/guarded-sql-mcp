@@ -1,12 +1,29 @@
-import { describe, expect, it } from 'vitest';
+import pg from 'pg';
+import { describe, expect, it, vi } from 'vitest';
 import { setupDatabase } from '../../src/db/setup.js';
 import { TENANTS } from '../../src/seed/tenants.js';
 import { ADMIN_URL, AGENT_PASSWORD, DATASET, TEST_MASKING_KEY, withAdmin } from '../helpers/db.js';
 
 const ROLES = TENANTS.map((t) => t.role);
+const CORE_TABLES = [
+  'event_registrations',
+  'events',
+  'masking_keys',
+  'members',
+  'membership_fees',
+  'payments',
+  'tenant_roles',
+  'tenants',
+];
 
 async function count(table: string): Promise<number> {
   return withAdmin(async (c) => Number((await c.query(`SELECT count(*) AS n FROM core.${table}`)).rows[0].n));
+}
+
+async function countAll(): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const table of CORE_TABLES) counts[table] = await count(table);
+  return counts;
 }
 
 describe('setup', () => {
@@ -97,14 +114,20 @@ describe('setup', () => {
     ]);
   });
 
-  it('owns every core table by gsql_core_owner', async () => {
-    const rows = await withAdmin(async (c) =>
-      (await c.query("SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'core'")).rows,
-    );
-    expect(rows.length).toBeGreaterThanOrEqual(8);
-    for (const row of rows) {
-      expect(row.tableowner).toBe('gsql_core_owner');
-    }
+  it('creates exactly the eight core tables, owned with their schema by gsql_core_owner, and agent_api by gsql_api_owner', async () => {
+    const { tables, schemas } = await withAdmin(async (c) => ({
+      tables: (await c.query("SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'core' ORDER BY tablename")).rows,
+      schemas: (
+        await c.query(
+          "SELECT nspname, pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname IN ('core', 'agent_api') ORDER BY nspname",
+        )
+      ).rows,
+    }));
+    expect(tables).toEqual(CORE_TABLES.map((tablename) => ({ tablename, tableowner: 'gsql_core_owner' })));
+    expect(schemas).toEqual([
+      { nspname: 'agent_api', owner: 'gsql_api_owner' },
+      { nspname: 'core', owner: 'gsql_core_owner' },
+    ]);
   });
 
   it('resets defaults a role set on itself since the last setup', async () => {
@@ -135,11 +158,36 @@ describe('setup', () => {
     expect(perDatabase).toHaveLength(0);
   });
 
+  it('reports a malformed admin URL as a failed connection, without the URL', async () => {
+    const adminUrl = 'postgres://gsql_admin:made-up-pw-91@[db-host-k2.example/guarded_sql';
+    const attempt = setupDatabase({ adminUrl, agentPassword: AGENT_PASSWORD, maskingKey: TEST_MASKING_KEY });
+    await expect(attempt).rejects.toThrow(/^Cannot connect to the admin database: /);
+    const message = await attempt.catch((error: Error) => error.message);
+    expect(message).not.toContain('made-up-pw-91');
+    expect(message).not.toContain('db-host-k2');
+  });
+
+  it('reports a failed ANALYZE like any other setup step', async () => {
+    const query = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      if (typeof args[0] === 'string' && args[0].startsWith('ANALYZE')) return Promise.reject(new Error('statistics unavailable'));
+      return (query as (...a: unknown[]) => unknown).apply(this, args);
+    } as typeof query);
+    try {
+      await expect(
+        setupDatabase({ adminUrl: ADMIN_URL, agentPassword: AGENT_PASSWORD, maskingKey: TEST_MASKING_KEY }),
+      ).rejects.toThrow('Setup failed: statistics unavailable');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('is idempotent', async () => {
-    const before = await count('members');
+    const before = await countAll();
+    expect(Object.values(before).every((n) => n > 0)).toBe(true);
     await expect(
       setupDatabase({ adminUrl: ADMIN_URL, agentPassword: AGENT_PASSWORD, maskingKey: TEST_MASKING_KEY }),
     ).resolves.toMatchObject({ members: DATASET.members.length });
-    expect(await count('members')).toBe(before);
+    expect(await countAll()).toEqual(before);
   });
 });

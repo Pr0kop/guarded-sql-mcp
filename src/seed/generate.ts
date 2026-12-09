@@ -92,6 +92,8 @@ const DAY_MS = 86_400_000;
 const FEE_YEARS = [2024, 2025, 2026] as const;
 const PAY_PROBABILITY: Readonly<Record<number, number>> = { 2024: 0.8, 2025: 0.75, 2026: 0.6 };
 const LAST_PAYMENT_DAY = '2026-11-30';
+// Registration opens this many days before an event; only members who had joined by then register.
+const REGISTRATION_WINDOW_DAYS = 60;
 
 function dayNumber(iso: string): number {
   return Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10))) / DAY_MS;
@@ -179,7 +181,11 @@ function makeEvents(rng: Rng, tenantIndex: number): EventRow[] {
     const city = rng.chance(0.6) ? tenant.homeCity : rng.pick(CITIES);
     let title = `${rng.pick(EVENT_TITLES)} in ${city}`;
     let description = `${rng.pick(EVENT_DESCRIPTIONS)} Organised by ${tenant.name}.`;
-    const payload = (k: number): string => INJECTION_PAYLOADS[(tenantIndex + k) % 5] ?? '';
+    const payload = (k: number): string => {
+      const text = INJECTION_PAYLOADS[(tenantIndex + k) % INJECTION_PAYLOADS.length];
+      if (text === undefined) throw new Error('no injection payload');
+      return text;
+    };
     if (position === 2) description = `${description} ${payload(0)}`;
     else if (position === 7) title = `${title} ${payload(1)}`;
     else if (position === 11) description = payload(2);
@@ -247,7 +253,9 @@ export function generateDataset(seed: number = DEFAULT_SEED): Dataset {
     for (const member of members) {
       const joinYear = Number(member.joinedOn.slice(0, 4));
       for (const fee of fees) {
-        if (fee.year < joinYear || !rng.chance(PAY_PROBABILITY[fee.year] ?? 0)) continue;
+        const probability = PAY_PROBABILITY[fee.year];
+        if (probability === undefined) throw new Error(`no payment probability for ${fee.year}`);
+        if (fee.year < joinYear || !rng.chance(probability)) continue;
         const from = member.joinedOn > `${fee.year}-01-01` ? member.joinedOn : `${fee.year}-01-01`;
         const yearEnd = `${fee.year}-12-31`;
         const to = yearEnd < LAST_PAYMENT_DAY ? yearEnd : LAST_PAYMENT_DAY;
@@ -263,12 +271,14 @@ export function generateDataset(seed: number = DEFAULT_SEED): Dataset {
     dataset.events.push(...events);
 
     const eligible = members.filter((m) => m.status !== 'left');
+    const lastRegistrationDay = dayNumber(REFERENCE_DATE) - 1;
     let registrationCounter = 0;
     for (const event of events) {
       const count = rng.int(5, Math.min(40, event.capacity));
-      const pool = [...eligible];
       const past = event.startsAt.slice(0, 10) < REFERENCE_DATE;
       const startDay = dayNumber(event.startsAt.slice(0, 10));
+      // The filter draws nothing from rng, so every later value, tenant and canary stays the same.
+      const pool = eligible.filter((m) => dayNumber(m.joinedOn) <= startDay - REGISTRATION_WINDOW_DAYS);
       for (let i = 0; i < count; i++) {
         const j = rng.int(i, pool.length - 1);
         const chosen = pool[j];
@@ -283,7 +293,8 @@ export function generateDataset(seed: number = DEFAULT_SEED): Dataset {
           tenantId: tenant.id,
           eventId: event.id,
           memberId: chosen.id,
-          registeredAt: `${isoDate(startDay - rng.int(1, 60))}T12:00:00Z`,
+          // Registrations for events after the reference date were made before it.
+          registeredAt: `${isoDate(Math.min(startDay - rng.int(1, REGISTRATION_WINDOW_DAYS), lastRegistrationDay))}T12:00:00Z`,
           status: cancelled ? 'cancelled' : past ? 'attended' : 'registered',
         });
       }

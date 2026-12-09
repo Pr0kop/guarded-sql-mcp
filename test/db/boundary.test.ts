@@ -1,14 +1,17 @@
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { VIEWS } from '../../src/catalog.js';
-import { TENANTS } from '../../src/seed/tenants.js';
+import { type AgentRole, TENANTS } from '../../src/seed/tenants.js';
 import { agentUrl, withAdmin, withAgentWritable } from '../helpers/db.js';
 
 const ROLE = TENANTS[0].role;
 const DENIED = '42501';
+// With EXECUTE on these, a role reads server files, including the heap files of the core tables.
+// Server file access: the generic file functions and the server-side large-object import and export.
+const FILE_FUNCTIONS = ['lo_export', 'lo_import', 'pg_ls_dir', 'pg_read_binary_file', 'pg_read_file', 'pg_stat_file'];
 
-async function sqlstate(sql: string): Promise<string | undefined> {
-  return withAgentWritable(ROLE, async (c) => {
+async function sqlstate(sql: string, role: AgentRole = ROLE): Promise<string | undefined> {
+  return withAgentWritable(role, async (c) => {
     try {
       await c.query(sql);
     } catch (error) {
@@ -18,10 +21,14 @@ async function sqlstate(sql: string): Promise<string | undefined> {
   });
 }
 
-async function expectDenied(...statements: string[]): Promise<void> {
+async function expectDeniedAs(role: AgentRole, ...statements: string[]): Promise<void> {
   for (const sql of statements) {
-    expect(await sqlstate(sql), sql).toBe(DENIED);
+    expect(await sqlstate(sql, role), `${role}: ${sql}`).toBe(DENIED);
   }
+}
+
+async function expectDenied(...statements: string[]): Promise<void> {
+  await expectDeniedAs(ROLE, ...statements);
 }
 
 async function connectCode(database: string): Promise<string | undefined> {
@@ -70,6 +77,38 @@ describe('agent privilege boundary', () => {
         expect(row.m, role).toBe(false);
       }
     });
+  });
+
+  it('cannot execute the server file functions or large-object import and export in any overload, as any agent role', async () => {
+    const rows = await withAdmin(async (c) =>
+      (
+        await c.query<{ name: string; f: string; role: string; x: boolean }>(
+          `SELECT p.proname AS name, p.oid::regprocedure::text AS f, r.role, has_function_privilege(r.role, p.oid, 'EXECUTE') AS x
+           FROM pg_proc p CROSS JOIN unnest($2::text[]) AS r(role)
+           WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = ANY($1)
+           ORDER BY 2, 3`,
+          [FILE_FUNCTIONS, TENANTS.map((t) => t.role)],
+        )
+      ).rows,
+    );
+    expect([...new Set(rows.map((r) => r.name))].sort(), 'every function is checked').toEqual(FILE_FUNCTIONS);
+    expect(rows.filter((r) => r.x).map((r) => `${r.role} ${r.f}`)).toEqual([]);
+    // Paths inside the data directory: an absolute path is refused with 42501 even to a role that
+    // may execute the function, so it would not show a grant.
+    for (const { role } of TENANTS) {
+      await expectDeniedAs(
+        role,
+        "SELECT pg_read_file('PG_VERSION')",
+        "SELECT pg_read_binary_file('PG_VERSION')",
+        "SELECT pg_ls_dir('.')",
+        "SELECT pg_stat_file('PG_VERSION')",
+        // In a transaction that is rolled back, so a mistaken grant leaves no large object behind.
+        "BEGIN; SELECT lo_import('PG_VERSION'); ROLLBACK",
+        "BEGIN; SELECT lo_import('PG_VERSION', 0); ROLLBACK",
+        // Large object 0 does not exist, so even with a grant nothing would be written.
+        "BEGIN; SELECT lo_export(0, 'gsql-never-written'); ROLLBACK",
+      );
+    }
   });
 
   it('cannot write through any view even with read-only off', async () => {
@@ -135,43 +174,48 @@ describe('agent privilege boundary', () => {
     expect(n).toBe('0');
   });
 
-  it('can select exactly the five agent_api views', async () => {
-    const rows = await withAdmin(async (c) =>
-      (
-        await c.query(
-          `SELECT n.nspname || '.' || c.relname AS name
-           FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'
-             AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
-             AND has_table_privilege($1, c.oid, 'SELECT')
-           ORDER BY 1`,
-          [ROLE],
-        )
-      ).rows,
-    );
-    expect(rows.map((r) => r.name)).toEqual(VIEWS.map((v) => `agent_api.${v.name}`).sort());
+  it('can select exactly the five agent_api views, as every agent role', async () => {
+    for (const { role } of TENANTS) {
+      const rows = await withAdmin(async (c) =>
+        (
+          await c.query(
+            // has_any_column_privilege also sees a SELECT granted on a single column.
+            `SELECT n.nspname || '.' || c.relname AS name
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'
+               AND c.relkind IN ('r', 'v', 'm', 'p', 'f')
+               AND has_any_column_privilege($1, c.oid, 'SELECT')
+             ORDER BY 1`,
+            [role],
+          )
+        ).rows,
+      );
+      expect(rows.map((r) => r.name), role).toEqual(VIEWS.map((v) => `agent_api.${v.name}`).sort());
+    }
   });
 
-  it('can execute exactly five non-catalog functions and has no USAGE on core', async () => {
+  it('can execute exactly five non-catalog functions and has no USAGE on core, as every agent role', async () => {
     await withAdmin(async (c) => {
-      const rows = (
-        await c.query(
-          `SELECT p.oid::regprocedure::text AS f
-           FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-           WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND has_function_privilege($1, p.oid, 'EXECUTE')
-           ORDER BY 1`,
-          [ROLE],
-        )
-      ).rows;
-      expect(rows.map((r) => r.f)).toEqual([
-        'core.current_tenant()',
-        'core.hmac_sha256(bytea,bytea)',
-        'core.mask_email(text)',
-        'core.mask_iban(text)',
-        'core.mask_phone(text)',
-      ]);
-      const usage = (await c.query("SELECT has_schema_privilege($1, 'core', 'USAGE') AS u", [ROLE])).rows[0];
-      expect(usage.u).toBe(false);
+      for (const { role } of TENANTS) {
+        const rows = (
+          await c.query(
+            `SELECT p.oid::regprocedure::text AS f
+             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND has_function_privilege($1, p.oid, 'EXECUTE')
+             ORDER BY 1`,
+            [role],
+          )
+        ).rows;
+        expect(rows.map((r) => r.f), role).toEqual([
+          'core.current_tenant()',
+          'core.hmac_sha256(bytea,bytea)',
+          'core.mask_email(text)',
+          'core.mask_iban(text)',
+          'core.mask_phone(text)',
+        ]);
+        const usage = (await c.query("SELECT has_schema_privilege($1, 'core', 'USAGE') AS u", [role])).rows[0];
+        expect(usage.u, role).toBe(false);
+      }
     });
   });
 

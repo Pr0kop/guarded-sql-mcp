@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Cell, PageResult } from '../../src/exec/types.js';
 import { CELL_TRUNCATION_MARKER, DATA_NOTICE, MAX_CELL_CHARS, MAX_RESULT_BYTES } from '../../src/limits.js';
-import { ResultTooLargeError, buildEnvelope, cutCell } from '../../src/output/envelope.js';
+import { ColumnsTooLargeError, ResultTooLargeError, buildEnvelope, cutCell } from '../../src/output/envelope.js';
 import { decodePageToken } from '../../src/output/page-token.js';
 
 const SQL = 'SELECT 1';
@@ -155,6 +155,82 @@ describe('buildEnvelope', () => {
     expect(Object.keys(caught as object)).toEqual([]);
   });
 
+  it('throws its own error when the column names alone exceed the cap, with or without rows', () => {
+    // Control characters are escaped six-fold in JSON, so 100 short aliases are enough.
+    const columns = Array.from({ length: 100 }, () => ({ name: '\u0001'.repeat(60), type: 'integer' }));
+    for (const rows of [[], [columns.map(() => 1)]]) {
+      let caught: unknown;
+      try {
+        buildEnvelope(page(rows, false, columns), ctx);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ColumnsTooLargeError);
+      expect((caught as Error).name).toBe('ColumnsTooLargeError');
+      expect(Object.keys(caught as object)).toEqual([]);
+    }
+  });
+
+  it('blames the column names only when a result without rows would not fit either, at the byte boundary', () => {
+    const named = (length: number) => [{ name: 'n'.repeat(length), type: 'text' }];
+    // What a query that matches nothing returns: no rows, no token, not truncated.
+    const emptySize = (length: number): number =>
+      bytes({ columns: named(length), rows: [], row_count: 0, truncated: false, next_page_token: null, data_notice: DATA_NOTICE });
+    const fit = MAX_RESULT_BYTES - emptySize(0);
+    expect(emptySize(fit)).toBe(MAX_RESULT_BYTES);
+
+    const empty = buildEnvelope(page([], false, named(fit)), ctx);
+    expect(bytes(empty)).toBe(MAX_RESULT_BYTES);
+    expect(empty.row_count).toBe(0);
+    for (const rows of [[], [['x']]]) {
+      expect(() => buildEnvelope(page(rows, rows.length > 0, named(fit + 1)), ctx)).toThrow(ColumnsTooLargeError);
+    }
+
+    // The empty result fits, but no row can join it once the page token is added: the row message.
+    for (const length of [fit - 5, fit]) {
+      let caught: unknown;
+      try {
+        buildEnvelope(page([['x']], true, named(length)), ctx);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(ResultTooLargeError);
+      expect(caught).not.toBeInstanceOf(ColumnsTooLargeError);
+    }
+  });
+
+  it('keeps every row of an exact fit when a cell was cut', () => {
+    // With a cut cell, no token and at most nine rows, the envelope is exactly the size estimate.
+    const full = 'b'.repeat(MAX_CELL_CHARS);
+    for (let width = 1; width <= 10; width++) {
+      const columns = Array.from({ length: width }, (_, i) => ({ name: `c${i}`, type: 'text' }));
+      for (let n = 2; n <= 9; n++) {
+        const rows = (pad: number): Cell[][] =>
+          Array.from({ length: n }, (_, r) =>
+            columns.map((_, c) => (r === 0 && c === 0 ? full + 'x' : r === n - 1 && c === width - 1 ? 'a'.repeat(pad) : full)),
+          );
+        const sizeOf = (pad: number): number =>
+          bytes({
+            columns,
+            rows: rows(pad).map((row) => row.map((cell) => cutCell(cell).value)),
+            row_count: n,
+            truncated: true,
+            next_page_token: null,
+            data_notice: DATA_NOTICE,
+          });
+        const pad = MAX_RESULT_BYTES - sizeOf(0);
+        if (pad < 0 || pad > MAX_CELL_CHARS) continue;
+        const envelope = buildEnvelope(page(rows(pad), false, columns), ctx);
+        expect(bytes(envelope)).toBe(MAX_RESULT_BYTES);
+        expect(envelope.truncated).toBe(true);
+        expect(envelope.row_count).toBe(n);
+        expect(envelope.next_page_token).toBeNull();
+        return;
+      }
+    }
+    throw new Error('no row count produced an exact fit');
+  });
+
   it('keeps the first rows in order, never the last', () => {
     const rows = Array.from({ length: 200 }, (_, i) => [`${String(i).padStart(3, '0')}${'x'.repeat(397)}`]);
     const envelope = buildEnvelope(page(rows, true), ctx);
@@ -195,6 +271,7 @@ describe('buildEnvelope', () => {
     const rows = Array.from({ length: 200 }, () => columns.map(() => value));
     const started = performance.now();
     expect(() => buildEnvelope(page(rows, true, columns), ctx)).toThrow(ResultTooLargeError);
-    expect(performance.now() - started).toBeLessThan(500);
+    // A guard against quadratic work, not a speed test: generous enough for a slow shared runner.
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 });

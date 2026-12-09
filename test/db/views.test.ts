@@ -36,7 +36,7 @@ describe('helper functions', () => {
     expect(long).toBe(createHmac('sha256', longKey).update(message).digest('hex'));
   });
 
-  it('masks an email as in the design', async () => {
+  it('masks an email to the first letters of the local part and domain, keeping a short top-level domain', async () => {
     const mask = (email: string) => scalar('SELECT core.mask_email($1)', [email]);
     expect(await mask('jan.kowalski@dobrepole.pl')).toBe('j***@d***.pl');
     expect(await mask('jankowalski@localhost')).toBe('j***@***');

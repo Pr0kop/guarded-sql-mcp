@@ -11,7 +11,7 @@ export function ensureRolesSql(agentPassword: string): string[] {
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'gsql_agent') THEN CREATE ROLE gsql_agent NOLOGIN; END IF;
 END $$`,
   ];
-  const password = pg.Client.prototype.escapeLiteral.call(null, agentPassword) as string;
+  const password = pg.escapeLiteral(agentPassword);
   for (const { role } of TENANTS) {
     if (!ROLE_NAME.test(role)) {
       throw new Error(`Invalid agent role name: ${role}`);

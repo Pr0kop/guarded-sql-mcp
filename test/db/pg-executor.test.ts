@@ -1,6 +1,13 @@
+import { inspect } from 'node:util';
 import pg from 'pg';
-import { describe, expect, it } from 'vitest';
-import { ConnectionError, DatabaseError, DeadlineExceededError, TooManyColumnsError } from '../../src/exec/errors.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ConnectionError,
+  ConnectionLimitError,
+  DatabaseError,
+  DeadlineExceededError,
+  TooManyColumnsError,
+} from '../../src/exec/errors.js';
 import { PgExecutor, type PgExecutorOptions } from '../../src/exec/pg-executor.js';
 import { ABANDON_AFTER_CANCEL_MS, CANCEL_GRACE_MS } from '../../src/limits.js';
 import { TENANTS } from '../../src/seed/tenants.js';
@@ -14,6 +21,31 @@ function executor(options: Partial<PgExecutorOptions> = {}): PgExecutor {
   return new PgExecutor({ connectionString: agentUrl(ROLE), ...options });
 }
 
+/**
+ * Opens connections as the role until the server refuses one with its connection limit, and hands
+ * them to the caller; on any other outcome it ends the ones it opened before it throws.
+ */
+async function fillConnectionSlots(): Promise<pg.Client[]> {
+  const holders: pg.Client[] = [];
+  let full = false;
+  try {
+    for (let i = 0; i < 100 && !full; i++) {
+      const holder = new pg.Client({ connectionString: agentUrl(ROLE) });
+      try {
+        await holder.connect();
+        holders.push(holder);
+      } catch (error) {
+        expect((error as { code?: string }).code).toBe(TOO_MANY_CONNECTIONS);
+        full = true;
+      }
+    }
+    if (!full) throw new Error('the role has no connection limit');
+    return holders;
+  } finally {
+    if (!full) await Promise.all(holders.map((holder) => holder.end()));
+  }
+}
+
 async function failure(run: () => Promise<unknown>): Promise<{ error: unknown; ms: number }> {
   const start = performance.now();
   try {
@@ -24,7 +56,36 @@ async function failure(run: () => Promise<unknown>): Promise<{ error: unknown; m
   throw new Error('expected the call to fail');
 }
 
+/** Connections the role holds, as admin, polled for up to a second until none is left. */
+async function roleBackends(): Promise<number> {
+  return withAdmin(async (client) => {
+    const until = performance.now() + 1000;
+    for (;;) {
+      const { rows } = await client.query<{ n: string }>('SELECT count(*) AS n FROM pg_stat_activity WHERE usename = $1', [ROLE]);
+      const count = Number(rows[0]?.n);
+      if (count === 0 || performance.now() >= until) return count;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  });
+}
+
 describe('PgExecutor', () => {
+  it('fills the connection slots and releases them when a connect fails for another reason', async () => {
+    const connect = pg.Client.prototype.connect;
+    let calls = 0;
+    const spy = vi.spyOn(pg.Client.prototype, 'connect').mockImplementation(function (this: pg.Client) {
+      calls += 1;
+      if (calls === 4) return Promise.reject(Object.assign(new Error('the server is restarting'), { code: '57P03' }));
+      return (connect as () => Promise<pg.Client>).call(this);
+    } as typeof connect);
+    try {
+      await expect(fillConnectionSlots()).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await roleBackends(), 'connections left open by the helper').toBe(0);
+  });
+
   it('fetches the first page with column metadata', async () => {
     const page = await executor().fetchPage('SELECT member_id FROM agent_api.members ORDER BY member_id', 0, 50);
     expect(page.columns).toEqual([{ name: 'member_id', type: 'bigint' }]);
@@ -155,22 +216,10 @@ describe('PgExecutor', () => {
   });
 
   it('abandons the call when the cancel connection is refused', async () => {
-    const holders: pg.Client[] = [];
+    // Fill every connection slot of the role, then free one for the call itself,
+    // so the cancel connection hits the role's connection limit.
+    const holders = await fillConnectionSlots();
     try {
-      // Fill every connection slot of the role, then free one for the call itself,
-      // so the cancel connection hits the role's connection limit.
-      let refused = false;
-      for (let i = 0; i < 100 && !refused; i++) {
-        const holder = new pg.Client({ connectionString: agentUrl(ROLE) });
-        try {
-          await holder.connect();
-          holders.push(holder);
-        } catch (error) {
-          expect((error as { code?: string }).code).toBe(TOO_MANY_CONNECTIONS);
-          refused = true;
-        }
-      }
-      expect(refused).toBe(true);
       await holders.pop()?.end();
 
       const deadlineMs = 500;
@@ -183,6 +232,43 @@ describe('PgExecutor', () => {
       expect(ms).toBeLessThan(abandonAt + 750);
     } finally {
       await Promise.all(holders.map((holder) => holder.end()));
+    }
+  });
+
+  it('reports the role connection limit as its own error, without detail', async () => {
+    const holders = await fillConnectionSlots();
+    try {
+      for (const call of [() => executor().fetchPage('SELECT 1', 0, 50), () => executor().countRows(['members'])]) {
+        const { error } = await failure(call);
+        expect(error).toBeInstanceOf(ConnectionLimitError);
+        expect((error as ConnectionLimitError).message).toBe('no free connection: the connection limit of the role or the server is reached');
+        expect((error as ConnectionLimitError).cause).toBeUndefined();
+        expect(Object.keys(error as object)).toEqual([]);
+      }
+    } finally {
+      await Promise.all(holders.map((holder) => holder.end()));
+    }
+    expect((await executor().fetchPage('SELECT 1 AS one', 0, 50)).rows).toEqual([[1]]);
+  });
+
+  it('keeps errors raised while connecting as ConnectionError and propagates programming errors raised after', async () => {
+    const connect = vi.spyOn(pg.Client.prototype, 'connect').mockRejectedValueOnce(new RangeError('port out of range'));
+    try {
+      expect((await failure(() => executor().fetchPage('SELECT 1', 0, 50))).error).toBeInstanceOf(ConnectionError);
+    } finally {
+      connect.mockRestore();
+    }
+    const query = pg.Client.prototype.query;
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      if (args[0] === 'BEGIN READ ONLY') throw new TypeError('a bug in the executor');
+      return (query as (...a: unknown[]) => unknown).apply(this, args);
+    } as typeof query);
+    try {
+      const { error } = await failure(() => executor().fetchPage('SELECT 1', 0, 50));
+      expect(error).toBeInstanceOf(TypeError);
+      expect((error as TypeError).message).toBe('a bug in the executor');
+    } finally {
+      spy.mockRestore();
     }
   });
 
@@ -238,7 +324,7 @@ describe('PgExecutor', () => {
         expect(err.message).toBe('connection failed');
         expect(err.cause).toBeUndefined();
         expect(Object.keys(err)).toEqual([]);
-        for (const text of [String(err), JSON.stringify(err)]) {
+        for (const text of [String(err), JSON.stringify(err), inspect(err), err.stack ?? '']) {
           expect(text).not.toContain(password);
           expect(text).not.toContain(host);
         }

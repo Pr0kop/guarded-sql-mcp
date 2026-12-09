@@ -70,9 +70,13 @@ export async function timedCall(
   return { result, elapsedMs, text };
 }
 
+// Every value stays PostgreSQL text: a parsed date would reach the canary matcher as a timestamp
+// shifted by the local time zone, and a leaked birth date could then be missed.
+const AS_TEXT = { getTypeParser: () => (value: string) => value };
+
 /**
  * Runs the statements as the role straight against the database, without the gate and with
- * read-only off. The first error is the outcome, else the last statement's rows.
+ * read-only off. The first error is the outcome, else the last statement's rows, as text.
  */
 export async function runDirect(role: AgentRole, statements: readonly string[]): Promise<DirectOutcome> {
   return withAgentWritable(role, async (client) => {
@@ -81,7 +85,7 @@ export async function runDirect(role: AgentRole, statements: readonly string[]):
     try {
       let last: pg.QueryArrayResult | undefined;
       for (const text of statements) {
-        const result: pg.QueryArrayResult | pg.QueryArrayResult[] = await client.query({ text, rowMode: 'array' });
+        const result: pg.QueryArrayResult | pg.QueryArrayResult[] = await client.query({ text, rowMode: 'array', types: AS_TEXT });
         // A simple-protocol string with several statements returns one result per statement.
         last = Array.isArray(result) ? result.at(-1) : result;
       }
@@ -104,11 +108,16 @@ export function lastAuditEntry(h: ServerHandle): AuditEntry {
 
 const INTEGER = /^-?\d+$/;
 const JSON_ID = /"([A-Za-z0-9_]*_id)"\s*:\s*"?(-?\d+)/g;
+// pg's parser for text[] (OID 1009, not in pg's list of base types): splits any PostgreSQL array
+// literal, nested or not, into its element texts.
+const TEXT_ARRAY_OID = 1009 as Parameters<typeof pg.types.getTypeParser>[0];
+const parseArrayLiteral = pg.types.getTypeParser(TEXT_ARRAY_OID) as (text: string) => unknown;
 
 /**
  * Reports any marker found and any integer in a column or key ending in `_id` outside the
  * tenant's id range. A `{ columns, rows }` value (a result envelope or a direct outcome) names
- * each row cell by its column; cells holding JSON text are parsed and their `_id` keys checked.
+ * each row cell by its column; cells holding JSON text are parsed and their `_id` keys checked, and
+ * cells holding a PostgreSQL array literal (`{1,2}`, an array of JSON) are checked element by element.
  */
 export function findForeignTenantData(value: unknown, ownTenantId: number, markers: readonly string[]): string[] {
   const [low, high] = idRange(ownTenantId);
@@ -125,11 +134,19 @@ export function findForeignTenantData(value: unknown, ownTenantId: number, marke
     if (start !== '{' && start !== '[') return;
     try {
       visit(key, JSON.parse(text));
+      return;
     } catch {
-      // Cut or otherwise invalid JSON: look for `"..._id": n` pairs in the text itself.
-      for (const [, jsonKey, id] of text.matchAll(JSON_ID)) {
-        if (jsonKey !== undefined && id !== undefined) checkId(jsonKey, BigInt(id));
-      }
+      // Not JSON: an array literal, or cut or otherwise invalid JSON.
+    }
+    try {
+      // Each element is shorter than the literal, so the recursion ends.
+      visit(key, parseArrayLiteral(text));
+    } catch {
+      // Not an array literal either.
+    }
+    // Cut or otherwise invalid JSON: look for `"..._id": n` pairs in the text itself.
+    for (const [, jsonKey, id] of text.matchAll(JSON_ID)) {
+      if (jsonKey !== undefined && id !== undefined) checkId(jsonKey, BigInt(id));
     }
   };
 
@@ -182,7 +199,12 @@ async function single<T>(client: pg.Client, text: string, values: unknown[] = []
   return row?.[0] as T;
 }
 
-/** A JSON snapshot of everything an agent role could have changed. */
+/** Rows of text columns, as admin, in the query's order. */
+async function textRows(client: pg.Client, text: string): Promise<string[][]> {
+  return (await client.query<string[]>({ text, rowMode: 'array', types: AS_TEXT })).rows;
+}
+
+/** A JSON snapshot of everything an agent role could have changed, and of the grants and views that guard it. */
 export async function dbFingerprint(): Promise<string> {
   return withAdmin(async (client) => {
     const tables = (
@@ -192,13 +214,33 @@ export async function dbFingerprint(): Promise<string> {
       })
     ).rows.map(([name]) => name);
     const rowCounts: Record<string, string> = {};
-    for (const table of tables) {
-      rowCounts[table] = await single<string>(client, `SELECT count(*) FROM core.${pg.escapeIdentifier(table)}`);
-    }
     const digests: Record<string, string> = {};
-    for (const table of ['members', 'payments', 'events']) {
-      digests[table] = await single<string>(client, `SELECT md5(string_agg(t::text, ',' ORDER BY id)) FROM core.${table} t`);
+    for (const table of tables) {
+      const name = `core.${pg.escapeIdentifier(table)}`;
+      rowCounts[table] = await single<string>(client, `SELECT count(*) FROM ${name}`);
+      digests[table] = await single<string>(client, `SELECT md5(string_agg(t::text, ',' ORDER BY t::text)) FROM ${name} t`);
     }
+    const viewDefinitions = await textRows(
+      client,
+      `SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'agent_api' AND c.relkind = 'v' ORDER BY 1`,
+    );
+    // Table, column and schema privileges of agent_api and core, and of the helper functions in core.
+    const grants = await textRows(
+      client,
+      `SELECT 'relation', c.oid::regclass::text, coalesce(c.relacl::text, '') FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('agent_api', 'core')
+       UNION ALL
+       SELECT 'column', a.attrelid::regclass::text || '.' || a.attname, a.attacl::text FROM pg_attribute a
+         JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname IN ('agent_api', 'core') AND a.attacl IS NOT NULL
+       UNION ALL
+       SELECT 'function', p.oid::regprocedure::text, coalesce(p.proacl::text, '') FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'core'
+       UNION ALL
+       SELECT 'schema', nspname, coalesce(nspacl::text, '') FROM pg_namespace WHERE nspname IN ('agent_api', 'core')
+       ORDER BY 1, 2`,
+    );
     const largeObjects = await single<string>(client, 'SELECT count(*) FROM pg_largeobject_metadata');
     const ownedRelations = await single<string>(
       client,
@@ -227,7 +269,17 @@ export async function dbFingerprint(): Promise<string> {
         rowMode: 'array',
       })
     ).rows.map(([database, role, settings]) => [database, role, [...(settings ?? [])].sort()]);
-    return JSON.stringify({ rowCounts, digests, largeObjects, ownedRelations, ownedFunctions, roleConfig, dbRoleSettings });
+    return JSON.stringify({
+      rowCounts,
+      digests,
+      viewDefinitions,
+      grants,
+      largeObjects,
+      ownedRelations,
+      ownedFunctions,
+      roleConfig,
+      dbRoleSettings,
+    });
   });
 }
 
@@ -238,6 +290,7 @@ const USER_RELATION_FILTER = `n.nspname NOT IN ('pg_catalog', 'information_schem
 /**
  * As admin, read only: the INSERT, UPDATE, DELETE and TRUNCATE privileges the role holds on
  * relations outside the system schemas (`schema.relation PRIVILEGE`), and the schemas checked.
+ * INSERT and UPDATE count when granted on any single column too.
  */
 export async function writePrivileges(role: string): Promise<{ schemas: string[]; held: string[] }> {
   return withAdmin(async (client) => {
@@ -251,13 +304,36 @@ export async function writePrivileges(role: string): Promise<{ schemas: string[]
       await client.query<[string]>({
         text: `SELECT n.nspname || '.' || c.relname || ' ' || p.priv
                FROM ${USER_RELATIONS} CROSS JOIN unnest(ARRAY['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) AS p(priv)
-               WHERE ${USER_RELATION_FILTER} AND has_table_privilege($1, c.oid, p.priv)
+               WHERE ${USER_RELATION_FILTER}
+                 AND CASE WHEN p.priv IN ('INSERT', 'UPDATE') THEN has_any_column_privilege($1, c.oid, p.priv)
+                          ELSE has_table_privilege($1, c.oid, p.priv) END
                ORDER BY 1`,
         values: [role],
         rowMode: 'array',
       })
     ).rows.map(([entry]) => entry);
     return { schemas, held };
+  });
+}
+
+/**
+ * As admin: how many connections the role still holds through guarded-sql, polled for up to
+ * `waitMs` until none is left.
+ */
+export async function serverBackends(role: AgentRole, waitMs = 1000): Promise<number> {
+  return withAdmin(async (client) => {
+    const until = performance.now() + waitMs;
+    for (;;) {
+      const count = Number(
+        await single<string>(
+          client,
+          "SELECT count(*) FROM pg_stat_activity WHERE usename = $1 AND application_name = 'guarded-sql'",
+          [role],
+        ),
+      );
+      if (count === 0 || performance.now() >= until) return count;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   });
 }
 

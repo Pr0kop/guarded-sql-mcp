@@ -46,6 +46,17 @@ describe('redactSql', () => {
     expect(out).toBe('SELECT $1 FROM t AS "?"("?")');
   });
 
+  it('replaces numbers the normalizer leaves, such as type modifiers', () => {
+    expect(redactSql('SELECT amount_pln::numeric(85031412, 2) FROM payments')).toBe(
+      'SELECT amount_pln::numeric(?, ?) FROM payments',
+    );
+  });
+
+  it('keeps tokens apart and replaces a constant where a comment had no surrounding space', () => {
+    expect(redactSql('SELECT id/* 85010112345 */FROM agent_api.members')).toBe('SELECT id FROM agent_api.members');
+    expect(redactSql("COPY (SELECT 1) TO/* x */'/tmp/85010112345.csv'")).toBe('COPY (SELECT $1) TO ?');
+  });
+
   it('keeps unquoted identifiers as written', () => {
     expect(redactSql('SELECT id FROM agent_api.members')).toBe('SELECT id FROM agent_api.members');
   });

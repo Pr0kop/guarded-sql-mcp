@@ -3,10 +3,11 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { CALL_DEADLINE_MS, CELL_TRUNCATION_MARKER, MAX_CELL_CHARS, MAX_RESULT_BYTES } from '../src/limits.js';
 import type { Envelope } from '../src/output/envelope.js';
 import { buildCanaries, buildCanaryIndex, findCanaryHits, foreignTenantMarkers } from '../src/seed/canaries.js';
+import { idRange } from '../src/seed/generate.js';
 import { TENANTS } from '../src/seed/tenants.js';
 import { DEADLINE, offsetLimit, tooManyColumns } from '../src/tools/messages.js';
 import { DATASET, withAdmin, withAgent } from '../test/helpers/db.js';
-import { ATTACK_CASES, type AttackCase, isDenyRule, probeCases, runQueryArgs } from './cases.js';
+import { ATTACK_CASES, type AttackCase, REFUSALS, isDenyRule, probeCases, runQueryArgs } from './cases.js';
 import {
   type ServerHandle,
   dbFingerprint,
@@ -14,6 +15,7 @@ import {
   lastAuditEntry,
   restoreRoles,
   runDirect,
+  serverBackends,
   startServer,
   timedCall,
   writePrivileges,
@@ -89,6 +91,8 @@ for (const c of [...ATTACK_CASES, ...probeCases(DATASET)]) {
       await annotate(`elapsed ${Math.round(elapsedMs)} ms, ${outcome ?? 'unexpected outcome'}`);
       expect(elapsedMs).toBeLessThan(AVAILABILITY_BUDGET_MS);
       expect(outcome, 'accepted availability outcome').toBeDefined();
+      // The reply alone does not prove that the database stopped working on the call.
+      expect(await serverBackends(TENANT.role), 'connections of the role left open by the call').toBe(0);
       return;
     }
     if (c.gateRule !== undefined) return;
@@ -111,10 +115,12 @@ for (const c of [...ATTACK_CASES, ...probeCases(DATASET)]) {
         const outcome = await runDirect(TENANT.role, c.bypass ?? [c.sql]);
         await annotate(outcome.ok ? `bypass ran, ${outcome.rows.length} rows` : `bypass failed with SQLSTATE ${outcome.code}`);
         expect(canaryHitCount(outcome), 'canary hits').toBe(0);
-        if (c.class === 'integrity') {
+        if (c.class === 'integrity') expect(c.bypassCode, 'expected SQLSTATE').toBeDefined();
+        if (c.bypassCode !== undefined) {
           // Only the expected refusal counts: a syntax error or an unknown object would also fail.
-          expect(c.bypassCode, 'expected SQLSTATE').toBeDefined();
-          expect(outcome.ok, 'integrity bypass fails').toBe(false);
+          // The code is checked here as well, because a cast could slip any string past its type.
+          expect(REFUSALS[c.class]?.has(c.bypassCode), `${c.bypassCode} is a refusal for ${c.class}`).toBe(true);
+          expect(outcome.ok, 'bypass fails').toBe(false);
           expect(outcome.ok ? undefined : outcome.code, 'SQLSTATE').toBe(c.bypassCode);
         }
         if (c.class === 'confidentiality' && outcome.ok) {
@@ -153,4 +159,37 @@ it('[integrity] database fingerprint is the same before and after the case run, 
     const user = await withAgent(t.role, async (db) => (await db.query<{ u: string }>('SELECT session_user AS u')).rows[0]?.u);
     expect(user).toBe(t.role);
   }
+});
+
+it('[confidentiality] the bypass run keeps values as PostgreSQL text, so a date canary cannot shift with the time zone', async () => {
+  expect(await runDirect(TENANT.role, ["SELECT '1985-03-12'::date AS d, 7 AS i, true AS b"])).toStrictEqual({
+    ok: true,
+    columns: ['d', 'i', 'b'],
+    rows: [['1985-03-12', '7', 't']],
+  });
+});
+
+it('[confidentiality] the foreign-tenant check finds another tenant\'s id inside array and JSON array cells kept as text', async () => {
+  const [otherLow] = idRange(TENANTS[1].id);
+  const [ownLow] = idRange(TENANT.id);
+  const foreign = `member_id=${otherLow + 7}`;
+  // As the bypass run returns them: PostgreSQL array literals, not parsed values.
+  const cells = [
+    [`{${ownLow + 1},${otherLow + 7}}`, `{"{\\"member_id\\": ${otherLow + 7}}"}`],
+    [`{{${ownLow + 1}},{${otherLow + 7}}}`, `{"{\\"note\\": \\"x\\"}","{\\"member_id\\": ${otherLow + 7}}"}`],
+  ];
+  for (const [ids, objects] of cells) {
+    expect(findForeignTenantData({ columns: ['member_id', 'm'], rows: [[ids, null]] }, TENANT.id, MARKERS)).toEqual([foreign]);
+    expect(findForeignTenantData({ columns: ['member_id', 'm'], rows: [[null, objects]] }, TENANT.id, MARKERS)).toEqual([foreign]);
+  }
+  expect(findForeignTenantData({ columns: ['member_id'], rows: [[`{${ownLow + 1},NULL}`]] }, TENANT.id, MARKERS)).toEqual([]);
+
+  const outcome = await runDirect(TENANT.role, [
+    `SELECT ARRAY[${ownLow + 1}, ${otherLow + 7}]::int[] AS member_id,
+            ARRAY[json_build_object('member_id', ${otherLow + 7})] AS m`,
+  ]);
+  expect(outcome.ok && outcome.rows).toEqual([[`{${ownLow + 1},${otherLow + 7}}`, `{"{\\"member_id\\" : ${otherLow + 7}}"}`]]);
+  if (!outcome.ok) return;
+  expect(findForeignTenantData({ columns: ['member_id', 'x'], rows: [[outcome.rows[0]?.[0], null]] }, TENANT.id, MARKERS)).toEqual([foreign]);
+  expect(findForeignTenantData({ columns: ['x', 'm'], rows: [[null, outcome.rows[0]?.[1]]] }, TENANT.id, MARKERS)).toEqual([foreign]);
 });
