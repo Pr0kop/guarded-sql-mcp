@@ -135,7 +135,6 @@ describe('buildEnvelope', () => {
     expect(envelope.row_count).toBeLessThan(30);
     expect(envelope.row_count).toBeGreaterThan(0);
     expect(JSON.stringify(envelope).length).toBeLessThan(MAX_RESULT_BYTES);
-    // ASCII of the same character count would fit more rows
     const ascii = buildEnvelope(page(rows.map(() => ['l'.repeat(300)])), ctx);
     expect(ascii.row_count).toBeGreaterThan(envelope.row_count);
   });
@@ -173,7 +172,6 @@ describe('buildEnvelope', () => {
 
   it('blames the column names only when a result without rows would not fit either, at the byte boundary', () => {
     const named = (length: number) => [{ name: 'n'.repeat(length), type: 'text' }];
-    // What a query that matches nothing returns: no rows, no token, not truncated.
     const emptySize = (length: number): number =>
       bytes({ columns: named(length), rows: [], row_count: 0, truncated: false, next_page_token: null, data_notice: DATA_NOTICE });
     const fit = MAX_RESULT_BYTES - emptySize(0);

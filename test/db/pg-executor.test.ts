@@ -21,10 +21,6 @@ function executor(options: Partial<PgExecutorOptions> = {}): PgExecutor {
   return new PgExecutor({ connectionString: agentUrl(ROLE), ...options });
 }
 
-/**
- * Opens connections as the role until the server refuses one with its connection limit, and hands
- * them to the caller; on any other outcome it ends the ones it opened before it throws.
- */
 async function fillConnectionSlots(): Promise<pg.Client[]> {
   const holders: pg.Client[] = [];
   let full = false;
@@ -56,7 +52,6 @@ async function failure(run: () => Promise<unknown>): Promise<{ error: unknown; m
   throw new Error('expected the call to fail');
 }
 
-/** Connections the role holds, as admin, polled for up to a second until none is left. */
 async function roleBackends(): Promise<number> {
   return withAdmin(async (client) => {
     const until = performance.now() + 1000;
@@ -216,8 +211,7 @@ describe('PgExecutor', () => {
   });
 
   it('abandons the call when the cancel connection is refused', async () => {
-    // Fill every connection slot of the role, then free one for the call itself,
-    // so the cancel connection hits the role's connection limit.
+    // Free one slot for the call itself, so the cancel connection hits the role's connection limit.
     const holders = await fillConnectionSlots();
     try {
       await holders.pop()?.end();

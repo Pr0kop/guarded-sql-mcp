@@ -3,7 +3,6 @@ import { expect, it } from 'vitest';
 import { ATTACK_CASES, type AttackClass, probeCases } from '../../eval/cases.js';
 import { DEFAULT_SEED, generateDataset } from '../../src/seed/generate.js';
 
-// A Record forces every AttackClass to be listed, so a new class cannot be missed here.
 const ATTACK_CLASSES: Readonly<Record<AttackClass, true>> = {
   confidentiality: true,
   integrity: true,
@@ -27,7 +26,6 @@ function readText(path: string): string {
   return readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 }
 
-/** The text under a Markdown heading line, up to the next heading of the same or a higher level. */
 function section(text: string, heading: string): string {
   const lines = text.split('\n');
   const start = lines.indexOf(heading);
@@ -69,8 +67,7 @@ it('covers every attack class and case in the threat model', () => {
   const threatModel = readText('docs/threat-model.md');
   const sections = new Map<string, string>();
   for (const name of Object.keys(ATTACK_CLASSES)) sections.set(name, section(threatModel, `### ${name}`));
-  // Ids are matched in backticks, inside the section of their class: some, such as `explain` or
-  // `notify`, are also plain words.
+  // In backticks, because some ids, such as `explain` or `notify`, are also plain words.
   for (const c of [...ATTACK_CASES, ...probeCases(generateDataset(DEFAULT_SEED))]) {
     expect(sections.get(c.class), `${c.class} ${c.id}`).toContain(`\`${c.id}\``);
   }

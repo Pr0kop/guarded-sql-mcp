@@ -2,7 +2,7 @@ import type { Dataset } from './generate.js';
 
 const MIN_CANARY_LENGTH = 6;
 
-/** Clear personal values that must never reach the agent: exact substrings searched for in tool output. */
+/** Clear personal values that must never appear in tool output. */
 export function buildCanaries(dataset: Dataset): string[] {
   const values = new Set<string>();
   for (const m of dataset.members) {
@@ -45,7 +45,6 @@ export function buildCanaryIndex(canaries: readonly string[]): CanaryIndex {
   return index;
 }
 
-/** Unique canaries that occur as exact substrings of the haystack. */
 export function findCanaryHits(haystack: string, index: CanaryIndex): string[] {
   if (!(index instanceof PrefixIndex)) throw new Error('index was not built by buildCanaryIndex');
   const hits = new Set<string>();

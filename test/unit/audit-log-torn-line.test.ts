@@ -4,11 +4,9 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AuditEntry } from '../../src/audit/audit-log.js';
 
-// A real file; only the next append can be made to fail, after writing part of its line (a full
-// disk) or nothing (a file that is briefly not writable).
+// Only the next append can be made to fail, after writing part of its line (a full disk) or nothing.
 const failure = vi.hoisted(() => ({ next: undefined as 'part' | 'nothing' | undefined }));
-// What a read of the file's last byte sees: another server's append still in progress, or a file
-// truncated (log rotation) between the size check and the read.
+// Simulates another server's append in progress, or log rotation between the size check and the read.
 const reads = vi.hoisted(() => ({ seeWriteInProgress: false, truncateBeforeRead: undefined as string | undefined }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -99,7 +97,6 @@ describe('JsonlAuditLog', () => {
     const second = new JsonlAuditLog(path);
     first.write(entry(1));
     second.write(entry(2));
-    // From now on any read of the last byte would see the other server's line half written.
     reads.seeWriteInProgress = true;
     try {
       for (let n = 3; n <= 12; n++) (n % 2 === 1 ? first : second).write(entry(n));

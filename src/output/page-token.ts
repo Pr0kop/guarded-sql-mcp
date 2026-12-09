@@ -29,7 +29,6 @@ export function encodePageToken(offset: number, sql: string): string {
   return Buffer.from(JSON.stringify({ v: 1, o: offset, h: hashSql(sql) }), 'utf8').toString('base64url');
 }
 
-/** Returns the offset the token carries; throws PageTokenError. */
 export function decodePageToken(token: string, sql: string): number {
   if (!TOKEN_ALPHABET.test(token)) throw new PageTokenError('malformed');
   let parsed: unknown;

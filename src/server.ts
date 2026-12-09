@@ -28,7 +28,7 @@ const ANNOTATIONS = { readOnlyHint: true, idempotentHint: true, openWorldHint: f
 export interface ServerDeps {
   executor: QueryExecutor;
   audit: AuditSink;
-  /** Key for the fingerprints of SQL that is not logged as text; random per server by default. */
+  /** HMAC key for fingerprints of SQL that is not logged as text. */
   fingerprintKey?: Buffer;
 }
 
@@ -46,10 +46,7 @@ function logUnexpected(error: unknown): void {
   process.stderr.write(`guarded-sql: unexpected ${name}\n`);
 }
 
-/**
- * Runs one tool call and writes exactly one audit entry for it, whatever happens, before anything
- * is returned. If the entry cannot be written, the reply is withheld.
- */
+/** Writes exactly one audit entry per call before replying, whatever happens; if that fails, the reply is withheld. */
 async function respond<T extends Record<string, unknown>>(
   audit: AuditSink,
   tool: ToolName,

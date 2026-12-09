@@ -70,7 +70,6 @@ describe('loadServerConfig', () => {
     },
   );
 
-  // Checked before ~/ is expanded, which would drop them: ~/logs/. would become a file named logs.
   it.each([['~/logs/.'], ['~/a/b/..'], ['/x/./y'], ['/x/.'], ['/x/..'], ['/a/../b.jsonl'], ['~/./a.jsonl']])(
     'rejects GSQL_AUDIT_LOG %s, which has a . or .. segment',
     (auditLog) => {

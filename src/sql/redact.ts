@@ -16,10 +16,7 @@ function isConstant(text: string): boolean {
   return /^(\d|\.\d)/.test(text);
 }
 
-/**
- * Returns the SQL with every literal replaced and every comment dropped.
- * Throws SqlParseError when the SQL does not parse.
- */
+/** Throws SqlParseError when the SQL does not parse. */
 export function redactSql(sql: string): string {
   const tokens = scanSql(normalizeSql(sql));
   let out = '';

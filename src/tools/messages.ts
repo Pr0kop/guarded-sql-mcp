@@ -15,10 +15,7 @@ export const unknownTable = (name: string): string =>
 
 export const DEADLINE = `The query did not finish within the ${CALL_DEADLINE_MS / 1000} s limit. Add filters, aggregate, or reduce joins, then try again.`;
 
-/**
- * PostgreSQL can quote a value from a row in its message (for example a failed cast), so the
- * message is cut like a cell to keep it from becoming an unbounded channel for row data.
- */
+/** PostgreSQL can quote a row value in its message (a failed cast), so it is cut like a cell. */
 export const databaseError = (msg: string): string => `The database rejected the query: ${String(cutCell(msg).value)}.`;
 
 export const CONNECTION =
@@ -53,7 +50,6 @@ export const sqlLength = (n: number): string =>
 
 export const LIMIT_RANGE = `limit must be an integer from 1 to ${MAX_LIMIT}.`;
 
-/** The message and audit code for an expected failure; any other error is rethrown. */
 export function expectedFailure(error: unknown): { message: string; code: AuditErrorCode } {
   if (error instanceof DeadlineExceededError) return { message: DEADLINE, code: 'timeout' };
   if (error instanceof ConnectionError) return { message: CONNECTION, code: 'connection_error' };

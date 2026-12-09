@@ -151,5 +151,4 @@ export const ALLOWED_SQL_VALUE_FUNCTIONS: ReadonlySet<string> = new Set([
   'SVFOP_LOCALTIMESTAMP_N',
 ]);
 
-// Any other schema whose name starts with pg_ is restricted as well.
 export const RESTRICTED_SCHEMAS: ReadonlySet<string> = new Set(['pg_catalog', 'information_schema', 'core', 'pg_toast']);

@@ -69,7 +69,6 @@ describe('checkQuery', () => {
   });
 
   it('cuts the parser message at 500 code points, like a database error', () => {
-    // The parser quotes the failing token, here a 19,000-character literal.
     const message = messageOf(`SELECT 1 '${'x'.repeat(19000)}'`);
     const prefix = 'The SQL could not be parsed: ';
     const suffix = '...[truncated]. Send one valid PostgreSQL SELECT statement.';

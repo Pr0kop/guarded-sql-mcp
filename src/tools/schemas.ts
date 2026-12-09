@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import type { AuditEntry } from '../audit/audit-log.js';
 
-// Ranges the handler checks itself (the 20,000-character SQL cap, the limit range) are left out
-// here on purpose: a call rejected by schema validation never reaches the handler or the audit log.
+// MAX_SQL_CHARS and the limit range are checked by the handler: a schema rejection would never be audited.
 
 export const describeTableInput = {
   table: z.string().min(1).max(128),
@@ -53,8 +52,6 @@ export type ListTablesOutput = z.infer<z.ZodObject<typeof listTablesOutput>>;
 export type DescribeTableOutput = z.infer<z.ZodObject<typeof describeTableOutput>>;
 export type RunQueryOutput = z.infer<z.ZodObject<typeof runQueryOutput>>;
 
-/** The audit entry a tool fills in while it runs; the server adds the timestamp, tool and duration. */
 export type AuditDraft = Omit<AuditEntry, 'ts' | 'tool' | 'duration_ms' | 'row_count'> & { row_count?: number };
 
-/** What a tool returns to the server: a structured result or an error message for the agent. */
 export type ToolReply<T> = { structured: T } | { message: string };

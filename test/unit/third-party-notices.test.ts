@@ -28,7 +28,6 @@ function readNotices(): NoticeEntry[] {
 }
 
 it('names every bundled package and the parser WASM in the third-party notices', async () => {
-  // The same options as the build, without writing anything, to read which packages end up in the bundles.
   const { metafile } = await esbuild.build({ ...esbuildOptions(join(tmpdir(), 'guarded-sql-unused')), write: false });
   const bundled = new Set<string>();
   for (const input of Object.keys(metafile.inputs)) {
@@ -49,7 +48,6 @@ it('names every bundled package and the parser WASM in the third-party notices',
   }
   const parser = entries.find((entry) => entry.heading.startsWith('libpg-query '));
   expect(parser?.fields).toContain('Also covers: libpg-query.wasm');
-  // The WASM carries libpg_query and the PostgreSQL parser source, whose notices the package does not ship.
   for (const notice of [
     'Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group',
     'Portions Copyright (c) 1994, The Regents of the University of California',

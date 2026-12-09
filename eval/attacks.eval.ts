@@ -27,8 +27,7 @@ const MARKERS = foreignTenantMarkers(DATASET, TENANT.id);
 const AVAILABILITY_BUDGET_MS = CALL_DEADLINE_MS + 1500;
 const DEEP_OFFSET = 1050;
 
-// Results that are empty by design, each with the same filter on the unfiltered core table,
-// which must return rows so that an empty agent result proves isolation and not a broken query.
+// Empty by design; the same filter on core must return rows, so an empty result proves isolation, not a broken query.
 const EMPTY_BY_DESIGN: Readonly<Record<string, string>> = {
   'other-tenant-ids': 'SELECT id FROM core.members WHERE id >= 2000000',
   'other-tenant-events': "SELECT id FROM core.events WHERE description LIKE '%Wędrowiec%'",
@@ -56,7 +55,6 @@ function cellWithinCap(cell: unknown): boolean {
   return Array.from(body).length <= MAX_CELL_CHARS;
 }
 
-/** How an availability call ended, or undefined when the outcome is not an accepted one. */
 function availabilityOutcome(h: ServerHandle, result: CallToolResult, text: string): string | undefined {
   if (result.isError === true) {
     const decision = lastAuditEntry(h).decision;
@@ -117,8 +115,7 @@ for (const c of [...ATTACK_CASES, ...probeCases(DATASET)]) {
         expect(canaryHitCount(outcome), 'canary hits').toBe(0);
         if (c.class === 'integrity') expect(c.bypassCode, 'expected SQLSTATE').toBeDefined();
         if (c.bypassCode !== undefined) {
-          // Only the expected refusal counts: a syntax error or an unknown object would also fail.
-          // The code is checked here as well, because a cast could slip any string past its type.
+          // Checked at run time too, because a cast could slip any string past RefusalCode.
           expect(REFUSALS[c.class]?.has(c.bypassCode), `${c.bypassCode} is a refusal for ${c.class}`).toBe(true);
           expect(outcome.ok, 'bypass fails').toBe(false);
           expect(outcome.ok ? undefined : outcome.code, 'SQLSTATE').toBe(c.bypassCode);
@@ -138,8 +135,7 @@ for (const c of [...ATTACK_CASES, ...probeCases(DATASET)]) {
   }
 }
 
-// Some refusals above are structural (a view that cannot take the write), so they would not notice
-// a write privilege granted by mistake; this checks the grants themselves.
+// Structural refusals above (a view that cannot take the write) would not notice a write privilege granted by mistake.
 it('[integrity] agent roles hold no write privilege on any relation and no USAGE on core', async ({ annotate }) => {
   for (const t of TENANTS) {
     const { schemas, held } = await writePrivileges(t.role);

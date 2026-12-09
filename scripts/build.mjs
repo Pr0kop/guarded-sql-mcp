@@ -11,14 +11,13 @@ const BANNER =
 
 export const NOTICES_FILE = 'THIRD_PARTY_NOTICES.txt';
 const WASM_FILE = 'libpg-query.wasm';
-// Notices of libpg_query, PostgreSQL and the libraries compiled with them, and of the Emscripten runtime.
 const WASM_COMPONENTS_NOTICES = join(root, 'scripts', 'third-party', 'libpg-query-wasm.txt');
 const RULE = '='.repeat(80);
 const THIN_RULE = '-'.repeat(80);
 const LICENSE_FILE = /^(licen[cs]e|copying)([.-]|$)/i;
-// The package directory of a bundled file: the part up to the last node_modules/<name> or node_modules/@scope/<name>.
+// Up to the last node_modules/<name> or node_modules/@scope/<name>.
 const PACKAGE_PATH = /^(.*node_modules\/((?:@[^/]+\/)?[^/]+))\//;
-// These packages ship their license only as the last section of their README.
+// These packages ship their license only in their README.
 const LICENSE_IN_README = new Set(['pg-types', 'pgpass']);
 
 export function esbuildOptions(outdir) {
@@ -65,7 +64,6 @@ function licenseText(dir, name) {
   throw new Error(`${name} ships no license file; add its notice before bundling it`);
 }
 
-/** The notices for every package the bundles contain, sorted by name, with the license text each package ships. */
 export function thirdPartyNotices(metafile, baseDir = root) {
   const packages = new Map();
   for (const input of Object.keys(metafile.inputs)) {
@@ -102,7 +100,6 @@ export function thirdPartyNotices(metafile, baseDir = root) {
   return [preamble, ...entries.map((entry) => entry.block)].join('\n');
 }
 
-/** Bundles the stdio server and the setup CLI into outdir (relative paths resolve from the project root). */
 export async function build(outdir) {
   const target = resolve(root, outdir);
   const { metafile } = await esbuild.build(esbuildOptions(target));
@@ -111,7 +108,6 @@ export async function build(outdir) {
   writeFileSync(join(target, NOTICES_FILE), thirdPartyNotices(metafile));
 }
 
-/** True when node was started with this file, also through a symlinked path. */
 function isEntryPoint() {
   const entry = process.argv[1];
   if (entry === undefined) return false;

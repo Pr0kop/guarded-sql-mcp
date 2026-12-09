@@ -10,7 +10,6 @@ export const MALE_FIRST_NAMES: readonly string[] = [
   'Rafał', 'Robert', 'Kazimierz', 'Henryk', 'Ryszard', 'Tadeusz', 'Janusz', 'Józef', 'Bartosz', 'Szymon',
 ];
 
-/** Gendered surnames carry both forms; invariant ones repeat the same value. */
 export const SURNAMES: readonly { male: string; female: string }[] = [
   { male: 'Kowalski', female: 'Kowalska' },
   { male: 'Wiśniewski', female: 'Wiśniewska' },

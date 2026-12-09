@@ -13,7 +13,7 @@ export function isValidPesel(pesel: string): boolean {
   return /^\d{11}$/.test(pesel) && peselCheckDigit(pesel.slice(0, 10)) === Number(pesel[10]);
 }
 
-/** Builds a PESEL for a 1900s birth date ('YYYY-MM-DD'): date digits, random serial, sex digit, check digit. */
+/** 1900s birth dates only: other centuries add an offset to the month digits. */
 export function makePesel(birthDate: string, sex: 'F' | 'M', rng: Rng): string {
   const datePart = birthDate.slice(2, 4) + birthDate.slice(5, 7) + birthDate.slice(8, 10);
   const serial = String(rng.int(0, 999)).padStart(3, '0');

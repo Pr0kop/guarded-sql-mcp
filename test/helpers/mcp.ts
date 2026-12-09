@@ -3,10 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { type CallToolResult, CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createServer, type ServerDeps } from '../../src/server.js';
 
-/**
- * Connects a client to a fresh server over an in-memory transport. The tool list is fetched once,
- * as a real client does, so the client also checks every structuredContent against its outputSchema.
- */
+/** Lists the tools once, as a real client does, so the client checks each structuredContent against its outputSchema. */
 export async function connectInProcess(deps: ServerDeps): Promise<{ client: Client; close(): Promise<void> }> {
   const server = createServer(deps);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
