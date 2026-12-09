@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "guarded-sql": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/server.js"],
+      "env": {
+        "GSQL_DATABASE_URL": "${GSQL_DATABASE_URL:-postgres://agent_7f3a:agent-local-only@localhost:55432/guarded_sql}",
+        "GSQL_AUDIT_LOG": "${GSQL_AUDIT_LOG:-~/.guarded-sql/audit.jsonl}"
+      }
+    }
+  }
+}

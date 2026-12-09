@@ -9,7 +9,22 @@ services:
     ports:
       - "127.0.0.1:55432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U gsql_admin -d guarded_sql"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U gsql_admin -d guarded_sql"]
       interval: 2s
       timeout: 5s
       retries: 30
+  setup:
+    image: node:22-alpine
+    depends_on:
+      db:
+        condition: service_healthy
+    working_dir: /app
+    volumes:
+      - ./dist:/app/dist:ro
+      - ./db:/app/db:ro
+      - ./package.json:/app/package.json:ro
+    environment:
+      GSQL_ADMIN_URL: postgres://gsql_admin:${GSQL_ADMIN_PASSWORD:-admin-local-only}@db:5432/guarded_sql
+      GSQL_AGENT_PASSWORD: ${GSQL_AGENT_PASSWORD:-agent-local-only}
+    command: ["node", "dist/cli.js", "setup"]
+    restart: "no"
