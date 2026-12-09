@@ -19,7 +19,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-/** Copies the bundle into a fresh directory with no node_modules anywhere above it, as an installed plugin is. */
+/** Mimics an installed plugin: no node_modules anywhere above the bundle. */
 function installBundle(): { root: string; serverPath: string } {
   const root = mkdtempSync(join(tmpdir(), 'guarded-sql-stdio-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));

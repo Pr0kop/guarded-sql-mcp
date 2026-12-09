@@ -37078,10 +37078,8 @@ var JsonlAuditLog = class {
     this.path = path;
   }
   path;
-  // An append that failed part way (a full disk, a process killed while writing) leaves a line
-  // without its newline. The file is checked for one on this instance's first write (a line an
-  // earlier process left) and after its own failed append, not before every append: another server
-  // appending to the same file at that moment would look like a torn line and get an empty line.
+  // A failed append can leave a torn line. It is looked for only on the first write and after a failed append:
+  // before every append, another server's append in progress would look torn and get an empty line.
   #checkForTornLine = true;
   write(entry) {
     mkdirSync(dirname(this.path), { recursive: true, mode: 448 });
@@ -37420,11 +37418,7 @@ ${statement}
       return Object.fromEntries(counts);
     });
   }
-  /**
-   * Owns one fresh client per call, the deadline, the client-side cancel and the abandon logic.
-   * The server-side statement_timeout is the primary limit; at deadline + grace the backend is
-   * cancelled from a second connection, and if the call still has not settled it is abandoned.
-   */
+  /** statement_timeout is the primary limit; the cancel from a second connection and the abandon are fallbacks. */
   async #runWithDeadline(work) {
     const deadline = performance.now() + this.#deadlineMs;
     const remaining = () => deadline - performance.now();
@@ -45992,7 +45986,7 @@ var RESTRICTED_SCHEMAS = /* @__PURE__ */ new Set(["pg_catalog", "information_sch
 var READ_ONLY = "Only one SELECT statement is allowed. This server is read-only.";
 var MESSAGES2 = {
   empty_query: () => "The query is empty. Send one SELECT statement.",
-  // The parser quotes the failing token, which can be a literal of any length: cut like a database error.
+  // The parser quotes the failing token, which can be a literal of any length.
   parse_error: (message) => `The SQL could not be parsed: ${String(cutCell(message).value)}. Send one valid PostgreSQL SELECT statement.`,
   multiple_statements: (count) => `${READ_ONLY} Got: ${count} statements.`,
   not_select: (kind) => `${READ_ONLY} Got: ${kind}.`,
@@ -46105,7 +46099,7 @@ var TreeWalker = class {
     this.allowedViews = allowedViews;
   }
   allowedViews;
-  // Each CTE body sees only the names PostgreSQL makes visible to it; set when its WITH list is entered.
+  // Each CTE body sees only the CTE names PostgreSQL makes visible to it.
   cteScopes = /* @__PURE__ */ new WeakMap();
   walk(value, depth, scope) {
     if (typeof value !== "object" || value === null) return void 0;
@@ -46137,7 +46131,6 @@ var TreeWalker = class {
     });
     return extendScope(scope, names);
   }
-  // childDepth is the walk depth of child itself.
   checkKey(key, child, childDepth, scope) {
     if (!/^[A-Z]/.test(key)) {
       if (key === "intoClause") return deny("select_into");

@@ -15,13 +15,11 @@ function toDigits(text: string): string {
   return out;
 }
 
-/** ISO 13616 mod-97 check. */
 export function isValidIban(iban: string): boolean {
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return false;
   return mod97(toDigits(iban.slice(4) + iban.slice(0, 4))) === 1;
 }
 
-/** 'PL' + 2 check digits + 24 random digits (28 characters in total). */
 export function makePolishIban(rng: Rng): string {
   let bban = '';
   for (let i = 0; i < 24; i++) bban += String(rng.int(0, 9));

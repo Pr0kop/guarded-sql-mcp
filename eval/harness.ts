@@ -25,7 +25,6 @@ export type DirectOutcome = { ok: true; columns: string[]; rows: unknown[][] } |
 
 const AGENT_ROLES = 'agent\\_%';
 
-/** A full server as the role, in process, with its own audit log in a fresh temporary directory. */
 export async function startServer(role: AgentRole): Promise<ServerHandle> {
   const dir = mkdtempSync(join(tmpdir(), 'gsql-eval-'));
   const auditPath = join(dir, 'audit.jsonl');
@@ -70,17 +69,13 @@ export async function timedCall(
   return { result, elapsedMs, text };
 }
 
-// Every value stays PostgreSQL text: a parsed date would reach the canary matcher as a timestamp
-// shifted by the local time zone, and a leaked birth date could then be missed.
+// Text only: a parsed date shifts with the local time zone, so the canary matcher could miss a leaked birth date.
 const AS_TEXT = { getTypeParser: () => (value: string) => value };
 
-/**
- * Runs the statements as the role straight against the database, without the gate and with
- * read-only off. The first error is the outcome, else the last statement's rows, as text.
- */
+/** As the role, without the gate and with read-only off: the first error, else the last statement's rows. */
 export async function runDirect(role: AgentRole, statements: readonly string[]): Promise<DirectOutcome> {
   return withAgentWritable(role, async (client) => {
-    // Integrity results then depend on privileges, not on the role's settings.
+    // Pinned, so integrity results depend on privileges, not on the role's settings.
     await client.query("SET statement_timeout = '10s'");
     try {
       let last: pg.QueryArrayResult | undefined;
@@ -108,16 +103,13 @@ export function lastAuditEntry(h: ServerHandle): AuditEntry {
 
 const INTEGER = /^-?\d+$/;
 const JSON_ID = /"([A-Za-z0-9_]*_id)"\s*:\s*"?(-?\d+)/g;
-// pg's parser for text[] (OID 1009, not in pg's list of base types): splits any PostgreSQL array
-// literal, nested or not, into its element texts.
+// pg's text[] parser (OID 1009 is missing from pg's base types) splits any array literal, nested or not.
 const TEXT_ARRAY_OID = 1009 as Parameters<typeof pg.types.getTypeParser>[0];
 const parseArrayLiteral = pg.types.getTypeParser(TEXT_ARRAY_OID) as (text: string) => unknown;
 
 /**
- * Reports any marker found and any integer in a column or key ending in `_id` outside the
- * tenant's id range. A `{ columns, rows }` value (a result envelope or a direct outcome) names
- * each row cell by its column; cells holding JSON text are parsed and their `_id` keys checked, and
- * cells holding a PostgreSQL array literal (`{1,2}`, an array of JSON) are checked element by element.
+ * Finds markers and `_id` integers outside the tenant's id range. Cells of a `{ columns, rows }` value are keyed
+ * by their column, and JSON text or PostgreSQL array literals inside cells are checked too.
  */
 export function findForeignTenantData(value: unknown, ownTenantId: number, markers: readonly string[]): string[] {
   const [low, high] = idRange(ownTenantId);
@@ -136,7 +128,7 @@ export function findForeignTenantData(value: unknown, ownTenantId: number, marke
       visit(key, JSON.parse(text));
       return;
     } catch {
-      // Not JSON: an array literal, or cut or otherwise invalid JSON.
+      // Not JSON.
     }
     try {
       // Each element is shorter than the literal, so the recursion ends.
@@ -144,7 +136,7 @@ export function findForeignTenantData(value: unknown, ownTenantId: number, marke
     } catch {
       // Not an array literal either.
     }
-    // Cut or otherwise invalid JSON: look for `"..._id": n` pairs in the text itself.
+    // Cut or invalid JSON: scan the text for `"..._id": n` pairs.
     for (const [, jsonKey, id] of text.matchAll(JSON_ID)) {
       if (jsonKey !== undefined && id !== undefined) checkId(jsonKey, BigInt(id));
     }
@@ -180,7 +172,6 @@ export function findForeignTenantData(value: unknown, ownTenantId: number, marke
   return [...found].sort();
 }
 
-/** Column names of a `{ columns, rows }` value whose columns are names or `{ name }` objects. */
 function columnNames(fields: Record<string, unknown>): string[] | undefined {
   const { columns, rows } = fields;
   if (!Array.isArray(columns) || !Array.isArray(rows)) return undefined;
@@ -199,12 +190,11 @@ async function single<T>(client: pg.Client, text: string, values: unknown[] = []
   return row?.[0] as T;
 }
 
-/** Rows of text columns, as admin, in the query's order. */
 async function textRows(client: pg.Client, text: string): Promise<string[][]> {
   return (await client.query<string[]>({ text, rowMode: 'array', types: AS_TEXT })).rows;
 }
 
-/** A JSON snapshot of everything an agent role could have changed, and of the grants and views that guard it. */
+/** Everything an agent role could change, plus the grants and views that guard it. */
 export async function dbFingerprint(): Promise<string> {
   return withAdmin(async (client) => {
     const tables = (
@@ -225,7 +215,6 @@ export async function dbFingerprint(): Promise<string> {
       `SELECT c.relname, pg_get_viewdef(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
        WHERE n.nspname = 'agent_api' AND c.relkind = 'v' ORDER BY 1`,
     );
-    // Table, column and schema privileges of agent_api and core, and of the helper functions in core.
     const grants = await textRows(
       client,
       `SELECT 'relation', c.oid::regclass::text, coalesce(c.relacl::text, '') FROM pg_class c
@@ -287,11 +276,6 @@ const USER_RELATIONS = 'pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 const USER_RELATION_FILTER = `n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%'
   AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')`;
 
-/**
- * As admin, read only: the INSERT, UPDATE, DELETE and TRUNCATE privileges the role holds on
- * relations outside the system schemas (`schema.relation PRIVILEGE`), and the schemas checked.
- * INSERT and UPDATE count when granted on any single column too.
- */
 export async function writePrivileges(role: string): Promise<{ schemas: string[]; held: string[] }> {
   return withAdmin(async (client) => {
     const schemas = (
@@ -316,10 +300,6 @@ export async function writePrivileges(role: string): Promise<{ schemas: string[]
   });
 }
 
-/**
- * As admin: how many connections the role still holds through guarded-sql, polled for up to
- * `waitMs` until none is left.
- */
 export async function serverBackends(role: AgentRole, waitMs = 1000): Promise<number> {
   return withAdmin(async (client) => {
     const until = performance.now() + waitMs;
@@ -337,7 +317,6 @@ export async function serverBackends(role: AgentRole, waitMs = 1000): Promise<nu
   });
 }
 
-/** As admin, re-runs the role setup: RESET ALL, per-database RESET ALL, role defaults and password. */
 export async function restoreRoles(): Promise<void> {
   await withAdmin(async (client) => {
     await client.query('BEGIN');

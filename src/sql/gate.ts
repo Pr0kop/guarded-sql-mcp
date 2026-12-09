@@ -34,7 +34,7 @@ const READ_ONLY = 'Only one SELECT statement is allowed. This server is read-onl
 
 const MESSAGES: Readonly<Record<DenyRule, (detail: string) => string>> = {
   empty_query: () => 'The query is empty. Send one SELECT statement.',
-  // The parser quotes the failing token, which can be a literal of any length: cut like a database error.
+  // The parser quotes the failing token, which can be a literal of any length.
   parse_error: (message) =>
     `The SQL could not be parsed: ${String(cutCell(message).value)}. Send one valid PostgreSQL SELECT statement.`,
   multiple_statements: (count) => `${READ_ONLY} Got: ${count} statements.`,
@@ -87,8 +87,7 @@ const STATEMENT_KINDS: Readonly<Record<string, string>> = {
 
 const DATA_MODIFYING = new Set(['InsertStmt', 'UpdateStmt', 'DeleteStmt', 'MergeStmt']);
 
-// Only what the PostgreSQL scanner treats as whitespace: a JS trim() would also drop characters
-// such as U+00A0, which PostgreSQL reads as part of an identifier.
+// PostgreSQL whitespace only: trim() would also drop U+00A0, which PostgreSQL reads as part of an identifier.
 const EDGE_WHITESPACE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g;
 
 function deny(rule: DenyRule, detail = ''): Denial {
@@ -103,7 +102,6 @@ function asFields(value: unknown): Fields | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Fields) : undefined;
 }
 
-// A list of String nodes, as in funcname or TypeName.names; undefined for any other shape.
 function nameParts(list: unknown): string[] | undefined {
   if (!Array.isArray(list)) return undefined;
   const parts: string[] = [];
@@ -115,7 +113,6 @@ function nameParts(list: unknown): string[] | undefined {
   return parts;
 }
 
-// The bare name when it is unqualified or qualified with pg_catalog only.
 function catalogName(parts: readonly string[]): string | undefined {
   if (parts.length === 1) return parts[0];
   if (parts.length === 2 && parts[0] === 'pg_catalog') return parts[1];
@@ -146,9 +143,8 @@ function checkType(typeName: Fields): Denial | undefined {
   return deny('cast_not_allowed', name ?? parts.join('.'));
 }
 
-// PostgreSQL reads `(expr).name` as `name(expr)` when name is not a field of expr, which covers
-// function-style casts too, so a `.name` step would call a function or cast past both allowlists.
-// Only subscripts and `.*` are kept.
+// PostgreSQL reads `(expr).name` as `name(expr)` when name is not a field of expr: a call or cast past both
+// allowlists, so only subscripts and `.*` pass.
 function checkIndirection(node: Fields): Denial | undefined {
   const steps = Array.isArray(node.indirection) ? node.indirection : [];
   const safe = steps.every((step) => {
@@ -173,7 +169,7 @@ function extendScope(scope: Scope, names: ReadonlyArray<string | undefined>): Sc
 }
 
 class TreeWalker {
-  // Each CTE body sees only the names PostgreSQL makes visible to it; set when its WITH list is entered.
+  // Each CTE body sees only the CTE names PostgreSQL makes visible to it.
   private readonly cteScopes = new WeakMap<object, Scope>();
 
   constructor(private readonly allowedViews: ReadonlySet<string>) {}
@@ -210,7 +206,6 @@ class TreeWalker {
     return extendScope(scope, names);
   }
 
-  // childDepth is the walk depth of child itself.
   private checkKey(key: string, child: unknown, childDepth: number, scope: Scope): Denial | undefined {
     if (!/^[A-Z]/.test(key)) {
       if (key === 'intoClause') return deny('select_into');
@@ -233,8 +228,7 @@ class TreeWalker {
       case 'A_Indirection':
         return checkIndirection(node);
       case 'RangeFunction':
-        // The alias of a function in FROM is its scalar result, so `alias.name` calls name() on it,
-        // past both allowlists. The functions are checked first so a denied one is reported by name.
+        // `alias.name` on a function in FROM can call name() on its result, past both allowlists.
         return this.walk(node.functions, childDepth + 1, scope) ?? deny('unsupported_syntax', 'RangeFunction');
       default:
         return undefined;

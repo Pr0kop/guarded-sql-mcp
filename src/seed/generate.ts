@@ -277,7 +277,6 @@ export function generateDataset(seed: number = DEFAULT_SEED): Dataset {
       const count = rng.int(5, Math.min(40, event.capacity));
       const past = event.startsAt.slice(0, 10) < REFERENCE_DATE;
       const startDay = dayNumber(event.startsAt.slice(0, 10));
-      // The filter draws nothing from rng, so every later value, tenant and canary stays the same.
       const pool = eligible.filter((m) => dayNumber(m.joinedOn) <= startDay - REGISTRATION_WINDOW_DAYS);
       for (let i = 0; i < count; i++) {
         const j = rng.int(i, pool.length - 1);

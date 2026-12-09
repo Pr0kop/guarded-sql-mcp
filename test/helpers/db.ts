@@ -4,8 +4,7 @@ import { loadSetupConfig } from '../../src/config.js';
 import { DEFAULT_SEED, generateDataset, type Dataset } from '../../src/seed/generate.js';
 import type { AgentRole } from '../../src/seed/tenants.js';
 
-// The same rules as setup (an empty value counts as unset). Only these two variables are passed,
-// so the masking key setting plays no part here.
+// Setup's rules, but only these two variables: the masking key setting plays no part here.
 const SETUP_CONFIG = loadSetupConfig({
   GSQL_ADMIN_URL: process.env.GSQL_ADMIN_URL,
   GSQL_AGENT_PASSWORD: process.env.GSQL_AGENT_PASSWORD,

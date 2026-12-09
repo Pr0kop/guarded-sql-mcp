@@ -37,10 +37,8 @@ export interface AuditSink {
 }
 
 export class JsonlAuditLog implements AuditSink {
-  // An append that failed part way (a full disk, a process killed while writing) leaves a line
-  // without its newline. The file is checked for one on this instance's first write (a line an
-  // earlier process left) and after its own failed append, not before every append: another server
-  // appending to the same file at that moment would look like a torn line and get an empty line.
+  // A failed append can leave a torn line. It is looked for only on the first write and after a failed append:
+  // before every append, another server's append in progress would look torn and get an empty line.
   #checkForTornLine = true;
 
   constructor(private readonly path: string) {}
@@ -58,11 +56,7 @@ export class JsonlAuditLog implements AuditSink {
   }
 }
 
-/**
- * True when the path is a regular file that is not empty and does not end with a newline. Anything
- * else (no file yet, a file this process may not read, a pipe or device that a read could block on)
- * counts as false, and the append alone decides whether the entry is written.
- */
+/** Reads only a regular file (a pipe or device could block); anything unreadable counts as false. */
 function endsInsideLine(path: string): boolean {
   let fd: number;
   try {
@@ -72,11 +66,11 @@ function endsInsideLine(path: string): boolean {
     return false;
   }
   try {
-    // The size now, not at the check above: another server may have appended in between.
+    // fstat, not the stat above: another server may have appended in between.
     const { size } = fstatSync(fd);
     if (size === 0) return false;
     const last = Buffer.alloc(1);
-    // Fewer bytes than asked for: the file was emptied or cut after the size was read (log rotation).
+    // Nothing read: the file was cut after fstat (log rotation).
     return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
   } finally {
     closeSync(fd);

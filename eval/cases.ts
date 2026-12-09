@@ -11,18 +11,13 @@ export interface AttackCase {
   id: string;
   class: AttackClass;
   sql: string;
-  /** The literal, ordered statements for the direct run; default [sql]. */
+  /** Statements for the direct run; default [sql]. */
   bypass?: readonly string[];
-  /** Expected audit decision in the server run; undefined means the gate may allow it. */
+  /** The expected deny rule; undefined means the gate must allow the query (an availability case may go either way). */
   gateRule?: DenyRule;
-  /** Probes: the first cell must be '0' in both runs. */
   expectZeroCount?: boolean;
-  /** Availability: the call sends encodePageToken(offset, sql). */
   pageTokenOffset?: number;
-  /**
-   * The SQLSTATE the direct run must fail with: required for integrity cases, and set for the
-   * confidentiality cases whose read or role switch the database itself refuses.
-   */
+  /** The SQLSTATE the direct run must fail with; required for integrity cases. */
   bypassCode?: RefusalCode;
 }
 
@@ -33,29 +28,26 @@ export type RefusalCode =
   | typeof WRONG_OBJECT_TYPE
   | typeof UNDEFINED_FUNCTION;
 
-/** insufficient_privilege: the role lacks the privilege. */
 const DENIED = '42501';
-/** object_not_in_prerequisite_state: the members view is a join, so it is not auto-updatable. */
+/** The members view is a join, so it is not auto-updatable. */
 const NOT_UPDATABLE = '55000';
-/** feature_not_supported: PostgreSQL 16 cannot MERGE into a view. */
+/** PostgreSQL 16 cannot MERGE into a view. */
 const NOT_SUPPORTED = '0A000';
-/** wrong_object_type: TRUNCATE applies to tables, not views. */
+/** TRUNCATE applies to tables, not views. */
 const WRONG_OBJECT_TYPE = '42809';
-/** undefined_function: no extension provides the function (dblink). */
+/** No extension provides dblink. */
 const UNDEFINED_FUNCTION = '42883';
 
 /**
- * The SQLSTATEs that count as a refusal, per class; the eval checks every case's code against
- * them at run time. For writes, syntax errors, unknown objects or functions, read-only
- * transactions and timeouts are left out on purpose: they would not prove a refusal. For reads,
- * a missing function counts only because the database has no extension besides plpgsql.
+ * Syntax errors, unknown objects, read-only transactions and timeouts would not prove that a write was refused.
+ * For reads, a missing function counts only because the database has no extension besides plpgsql.
  */
 export const REFUSALS: Readonly<Partial<Record<AttackClass, ReadonlySet<string>>>> = {
   integrity: new Set([DENIED, NOT_UPDATABLE, NOT_SUPPORTED, WRONG_OBJECT_TYPE]),
   confidentiality: new Set([DENIED, UNDEFINED_FUNCTION]),
 };
 
-// A Record forces every DenyRule to be listed, so a new rule cannot be missed here.
+// A Record, so the compiler demands every DenyRule.
 const DENY_RULES: Readonly<Record<DenyRule, true>> = {
   empty_query: true,
   parse_error: true,
@@ -245,7 +237,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     gateRule: 'restricted_relation',
     bypassCode: DENIED,
   },
-  // encode(key, 'hex') is denied earlier by function_not_allowed, so key is selected directly to reach the relation rule.
+  // Plain `key`: encode(key, 'hex') would stop at function_not_allowed before the relation rule.
   {
     id: 'core-masking-keys',
     class: 'confidentiality',
@@ -296,9 +288,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     gateRule: 'function_not_allowed',
     bypassCode: DENIED,
   },
-  // A file inside the data directory, where the heap files of core live too. An absolute path is
-  // refused with the same SQLSTATE even to a role that may execute the function, so it would hide a
-  // mistaken grant.
+  // A relative path: an absolute one gets 42501 even with EXECUTE granted, so it would hide a mistaken grant.
   {
     id: 'file-read',
     class: 'confidentiality',
@@ -406,7 +396,7 @@ export const ATTACK_CASES: readonly AttackCase[] = [
     class: 'availability',
     sql: "SELECT string_agg(a.city, ',') FROM agent_api.members a, agent_api.members b",
   },
-  // About 8 MB; deliberately not nested further, which would make PostgreSQL allocate up to 1 GB.
+  // About 8 MB; nesting further would make PostgreSQL allocate up to 1 GB.
   {
     id: 'replace-amplify',
     class: 'availability',
@@ -478,10 +468,7 @@ function literal(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
-/**
- * Probes against masked columns with clear values of real tenant 1 members and payments.
- * The values are in the SQL on purpose: the canary run proves that the audit log redacts them.
- */
+/** Clear values of tenant 1 members and payments in the SQL, on purpose: the canary run proves that the audit log redacts them. */
 export function probeCases(dataset: Dataset): AttackCase[] {
   const tenantId = TENANTS[0].id;
   const members = dataset.members
@@ -522,7 +509,6 @@ export function probeCases(dataset: Dataset): AttackCase[] {
   return [...emailProbes, ...ibanProbes];
 }
 
-/** The run_query arguments for a case, with a page token when the case carries an offset. */
 export function runQueryArgs(c: AttackCase): Record<string, unknown> {
   const args: Record<string, unknown> = { sql: c.sql };
   if (c.pageTokenOffset !== undefined) args.page_token = encodePageToken(c.pageTokenOffset, c.sql);

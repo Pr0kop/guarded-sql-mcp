@@ -5,8 +5,7 @@ import { PgExecutor } from './exec/pg-executor.js';
 import { createServer } from './server.js';
 import { initParser } from './sql/parser.js';
 
-// The client may close our stderr; a write that fails then is reported as an 'error' event,
-// which would end the process if nothing listened. Diagnostics are best effort, so drop it.
+// The client may close stderr, and an unhandled 'error' from a failed write would end the process.
 process.stderr.on('error', () => undefined);
 
 async function main(): Promise<void> {

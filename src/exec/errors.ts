@@ -1,8 +1,7 @@
 import { MAX_COLUMNS } from '../limits.js';
 
-// These errors never carry the original driver error: it can hold the connection URL,
-// the host, or row values in its detail, where and hint fields. The name lives on the
-// prototype, so an instance has no own enumerable fields beyond the documented ones.
+// These errors never wrap the driver error, whose detail, where and hint can hold the URL, host or row values.
+// The name lives on the prototype, so an instance has no own enumerable fields beyond the documented ones.
 
 export class DeadlineExceededError extends Error {
   static {
@@ -24,7 +23,6 @@ export class ConnectionError extends Error {
   }
 }
 
-/** No free connection: the role's connection limit or the server's own limit is reached (SQLSTATE 53300). */
 export class ConnectionLimitError extends Error {
   static {
     this.prototype.name = 'ConnectionLimitError';
@@ -35,7 +33,6 @@ export class ConnectionLimitError extends Error {
   }
 }
 
-/** A server error: the PostgreSQL primary message and SQLSTATE only. */
 export class DatabaseError extends Error {
   static {
     this.prototype.name = 'DatabaseError';

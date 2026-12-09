@@ -49,14 +49,10 @@ export function loadServerConfig(env: NodeJS.ProcessEnv, homeDir: string = homed
   return { databaseUrl, auditLogPath };
 }
 
-// Path separators of this platform: only `/` on POSIX, where `\` is an ordinary file name character.
+// On POSIX, `\` is an ordinary file name character.
 const SEPARATORS = sep === '/' ? '/' : /[\\/]/;
 
-/**
- * Checks the value as written: expanding `~/` normalises the path, so `~/logs/.` would silently become
- * a file named `logs`. A trailing separator names a directory even before it exists, and every write
- * would then fail.
- */
+/** Checks the value as written: expanding `~/` normalises `~/logs/.` into a file named `logs`. */
 function checkAuditLogSegments(value: string): void {
   const segments = value.split(SEPARATORS);
   if (segments.some((segment) => segment === '.' || segment === '..')) {

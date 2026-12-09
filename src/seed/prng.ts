@@ -5,7 +5,7 @@ export interface Rng {
   chance(p: number): boolean;
 }
 
-/** Deterministic mulberry32 generator: the same seed always yields the same sequence. */
+/** mulberry32: the same seed always yields the same sequence. */
 export function createRng(seed: number): Rng {
   let state = seed >>> 0;
   const next = (): number => {

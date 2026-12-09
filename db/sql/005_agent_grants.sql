@@ -1,5 +1,4 @@
--- EXECUTE is checked against the querying role even inside a view; schema USAGE is not
--- (verified on PostgreSQL 16). So the agent needs EXECUTE on the view helpers but no USAGE on core.
+-- Inside a view, EXECUTE is checked for the querying role but schema USAGE is not, so the agent gets no USAGE on core.
 GRANT USAGE ON SCHEMA agent_api TO gsql_agent;
 GRANT SELECT ON agent_api.members, agent_api.membership_fees, agent_api.payments,
                 agent_api.events, agent_api.event_registrations TO gsql_agent;

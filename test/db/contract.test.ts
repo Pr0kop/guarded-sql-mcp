@@ -55,7 +55,6 @@ const MSG = {
 
 type AuditLine = Record<string, unknown>;
 
-/** Wraps an executor and records every statement it is asked to run. */
 class RecordingExecutor implements QueryExecutor {
   readonly statements: string[] = [];
 
@@ -114,7 +113,6 @@ async function connect(deps: Parameters<typeof connectInProcess>[0]): Promise<Cl
   return connection.client;
 }
 
-/** Calls a tool and returns the one audit line the call must have written. */
 async function call(
   name: string,
   args?: Record<string, unknown>,
@@ -485,7 +483,6 @@ describe('run_query', () => {
     );
     expect(line).not.toContain(secret);
 
-    // Exactly 20000 characters is accepted, and the server keeps serving.
     const atCap = 'SELECT 1 AS x' + ' '.repeat(20000 - 'SELECT 1 AS x'.length);
     const ok = await call('run_query', { sql: atCap });
     expect(structured<Envelope>(ok.result).rows).toEqual([[1]]);

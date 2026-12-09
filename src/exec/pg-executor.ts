@@ -24,13 +24,9 @@ export interface PgExecutorOptions {
   serverSideTimeout?: boolean;
 }
 
-/** Runs a query after checking the deadline and, if enabled, pinning statement_timeout to what is left. */
 type Timed = (query: pg.QueryArrayConfig) => Promise<pg.QueryArrayResult>;
 
-/**
- * pg sends this query with the extended protocol, which accepts exactly one statement, so text
- * that embeds the agent's statement cannot carry a second one. @types/pg does not declare queryMode.
- */
+/** The extended protocol accepts one statement only, so text wrapping the agent's SQL cannot carry a second. */
 interface SingleStatementQuery extends pg.QueryArrayConfig {
   queryMode: 'extended';
 }
@@ -39,7 +35,7 @@ const APPLICATION_NAME = 'guarded-sql';
 const MAX_CONNECT_MS = 2000;
 const QUERY_CANCELED = '57014';
 const TOO_MANY_CONNECTIONS = '53300';
-// One character more than a cell may show, so the caller can tell that a value was cut.
+// One extra character shows the caller that a value was cut.
 const FETCHED_CELL_CHARS = MAX_CELL_CHARS + 1;
 
 const SESSION_SETTINGS = [
@@ -53,8 +49,7 @@ const asText = (value: string): string => value;
 const asBoolean = (value: string): boolean => value === 't';
 const asNumber = (value: string): number => Number(value);
 
-// Booleans and int2/int4 become JSON values; everything else stays PostgreSQL text,
-// so int8 and numeric keep full precision.
+// Only bool, int2 and int4 are parsed; everything else stays text, so int8 and numeric keep full precision.
 const CELL_TYPES = {
   getTypeParser: (oid: number) => {
     if (oid === 16) return asBoolean;
@@ -74,7 +69,7 @@ function singleStatement(text: string): SingleStatementQuery {
 }
 
 function connectTimeout(remainingMs: number): number {
-  // 0 would disable the timeout in pg, so keep it at least 1 ms.
+  // 0 disables pg's connect timeout.
   return Math.max(1, Math.floor(Math.min(remainingMs, MAX_CONNECT_MS)));
 }
 
@@ -90,23 +85,21 @@ function cursorQuery(statement: string, fields: readonly pg.FieldDef[]): string 
   return `SELECT ${projection.join(', ')} FROM (\n${statement}\n) AS q(${aliases.join(', ')})`;
 }
 
-/** Errors that only a bug raises once the connection is up; they propagate as they are. */
 function isProgrammingError(error: unknown): error is Error {
   return error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError;
 }
 
 /**
- * Builds a fresh error from fixed text or the server's primary message and SQLSTATE only.
- * While connecting, anything but a full connection limit (53300) is a connection failure (a bad port,
- * for example, raises a RangeError there); after that, a programming error is passed on unchanged,
- * so the server reports it as internal instead of telling the agent to check the database URL.
+ * Keeps only fixed text or the server's primary message and SQLSTATE. While connecting, anything but 53300 is a
+ * connection failure, even a RangeError (a bad port); once connected, a programming error passes through and is
+ * reported as internal.
  */
 function toExecutorError(error: unknown, connected: boolean): Error {
   if (error instanceof DeadlineExceededError || error instanceof TooManyColumnsError) {
     return error;
   }
   if (error instanceof pg.DatabaseError) {
-    // The server answers this one during the connection start-up, before connect() resolves.
+    // Sent during start-up, before connect() resolves.
     if (error.code === TOO_MANY_CONNECTIONS) {
       return new ConnectionLimitError();
     }
@@ -171,18 +164,13 @@ export class PgExecutor implements QueryExecutor {
       const counts: [string, number][] = [];
       for (const view of views) {
         const result = await timed(arrayQuery(`SELECT count(*) FROM agent_api.${pg.escapeIdentifier(view)}`));
-        // int8 arrives as text
         counts.push([view, Number(result.rows[0]?.[0])]);
       }
       return Object.fromEntries(counts);
     });
   }
 
-  /**
-   * Owns one fresh client per call, the deadline, the client-side cancel and the abandon logic.
-   * The server-side statement_timeout is the primary limit; at deadline + grace the backend is
-   * cancelled from a second connection, and if the call still has not settled it is abandoned.
-   */
+  /** statement_timeout is the primary limit; the cancel from a second connection and the abandon are fallbacks. */
   async #runWithDeadline<T>(work: (timed: Timed) => Promise<T>): Promise<T> {
     const deadline = performance.now() + this.#deadlineMs;
     const remaining = (): number => deadline - performance.now();
@@ -216,7 +204,7 @@ export class PgExecutor implements QueryExecutor {
         throw new DeadlineExceededError();
       }
       if (this.#serverSideTimeout) {
-        // 0 would disable the timeout, so it is always at least 1 ms.
+        // 0 disables statement_timeout.
         await client.query(`SET LOCAL statement_timeout = ${Math.max(1, Math.floor(left))}`);
       }
       return client.query(query);

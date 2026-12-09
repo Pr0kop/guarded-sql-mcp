@@ -21,7 +21,6 @@ export class ResultTooLargeError extends Error {
   }
 }
 
-/** Even a page without rows is over the cap: the column names alone are too long. */
 export class ColumnsTooLargeError extends ResultTooLargeError {
   static {
     this.prototype.name = 'ColumnsTooLargeError';
@@ -32,7 +31,6 @@ export class ColumnsTooLargeError extends ResultTooLargeError {
   }
 }
 
-/** Cuts strings longer than MAX_CELL_CHARS code points; other cells pass unchanged. */
 export function cutCell(cell: Cell): { value: Cell; cut: boolean } {
   // UTF-16 length is an upper bound of the code point count, so short strings skip the split.
   if (typeof cell !== 'string' || cell.length <= MAX_CELL_CHARS) return { value: cell, cut: false };
@@ -42,8 +40,7 @@ export function cutCell(cell: Cell): { value: Cell; cut: boolean } {
 }
 
 export function buildEnvelope(page: PageResult, ctx: { offset: number; sql: string }): Envelope {
-  // Rows are cut lazily, one at a time, and each is serialized once, so the work stays linear
-  // and rows past the point where the cap is exceeded are never touched.
+  // Each row is cut and serialized once, and rows past the cap are never touched, so the work stays linear.
   const cutRows: Cell[][] = [];
   const rowCut: boolean[] = [];
 
@@ -60,9 +57,8 @@ export function buildEnvelope(page: PageResult, ctx: { offset: number; sql: stri
   };
   const size = (envelope: Envelope): number => Buffer.byteLength(JSON.stringify(envelope), 'utf8');
 
-  // Lower bound of the envelope size: no rows, no token, and truncated true (the shorter word).
-  // The real envelope only adds the token, longer counters and the rows, so the walk below finds
-  // an upper bound of the row count that the final check then confirms.
+  // A lower bound of the size (`true` is shorter than `false`), so the walk below gives an upper bound of the row count,
+  // which the loop after it confirms.
   const base = size({
     columns: page.columns,
     rows: [],
@@ -93,9 +89,7 @@ export function buildEnvelope(page: PageResult, ctx: { offset: number; sql: stri
       return envelope;
     }
   }
-  // Not even an empty page fits. The column names alone are to blame when the result of a query
-  // that matches nothing (no rows, no token, not truncated) is over the cap too; otherwise no row
-  // fits next to the columns and the page token.
+  // Not even an empty page fits: blame the column names only if a query matching nothing is over the cap too.
   const empty = size({
     columns: page.columns,
     rows: [],

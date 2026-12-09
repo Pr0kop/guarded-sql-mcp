@@ -7,8 +7,7 @@ import { expect, it } from 'vitest';
 
 const DIST = fileURLToPath(new URL('../../dist', import.meta.url));
 
-// Without arguments, or with an unknown command, the CLI prints its usage and exits 2 before it
-// touches the database.
+// Usage errors exit 2 before the CLI touches the database.
 function runCli(
   cliPath: string,
   nodeArgs: string[] = [],
@@ -41,7 +40,6 @@ it('runs the bundled setup CLI when started through its real path or a symlinked
 
 it('runs the bundled setup CLI when started without the .js extension, and prints usage for unknown commands', () => {
   const usage = { status: 2, stdout: '', stderr: 'Usage: guarded-sql setup\n' };
-  // node resolves dist/cli to dist/cli.js but keeps the path as typed in process.argv.
   expect(runCli(join(DIST, 'cli'))).toStrictEqual(usage);
   expect(runCli(join(DIST, 'cli'), [], ['bogus'])).toStrictEqual(usage);
   expect(runCli(join(DIST, 'cli.js'), [], ['bogus'])).toStrictEqual(usage);

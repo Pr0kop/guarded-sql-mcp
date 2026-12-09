@@ -6,8 +6,7 @@ import { agentUrl, withAdmin, withAgentWritable } from '../helpers/db.js';
 
 const ROLE = TENANTS[0].role;
 const DENIED = '42501';
-// With EXECUTE on these, a role reads server files, including the heap files of the core tables.
-// Server file access: the generic file functions and the server-side large-object import and export.
+// With EXECUTE on these, a role reads or writes server files, including the heap files of the core tables.
 const FILE_FUNCTIONS = ['lo_export', 'lo_import', 'pg_ls_dir', 'pg_read_binary_file', 'pg_read_file', 'pg_stat_file'];
 
 async function sqlstate(sql: string, role: AgentRole = ROLE): Promise<string | undefined> {
@@ -93,8 +92,7 @@ describe('agent privilege boundary', () => {
     );
     expect([...new Set(rows.map((r) => r.name))].sort(), 'every function is checked').toEqual(FILE_FUNCTIONS);
     expect(rows.filter((r) => r.x).map((r) => `${r.role} ${r.f}`)).toEqual([]);
-    // Paths inside the data directory: an absolute path is refused with 42501 even to a role that
-    // may execute the function, so it would not show a grant.
+    // Relative paths: an absolute one gets 42501 even with EXECUTE granted, so it would hide a grant.
     for (const { role } of TENANTS) {
       await expectDeniedAs(
         role,

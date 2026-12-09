@@ -37,7 +37,6 @@ export interface RunQueryContext {
   fingerprintKey: Buffer;
 }
 
-/** The audit fields for the SQL, and the error if redaction failed for a reason other than a parse error. */
 function auditSql(sql: string, key: Buffer): { fields: ReturnType<typeof sqlAuditFields>; failure?: { error: unknown } } {
   try {
     return { fields: sqlAuditFields(sql, key) };
@@ -46,10 +45,7 @@ function auditSql(sql: string, key: Buffer): { fields: ReturnType<typeof sqlAudi
   }
 }
 
-/**
- * Checks the input, runs the gate and, if it allows the query, runs the gate's statement.
- * Unexpected errors propagate: the server turns them into INTERNAL and an audit entry.
- */
+/** Unexpected errors propagate; the server reports them as INTERNAL and audits them. */
 export async function runQuery(
   input: RunQueryInput,
   ctx: RunQueryContext,
@@ -74,7 +70,7 @@ export async function runQuery(
   if (!gate.ok) return { message: gate.message };
 
   try {
-    // The token hash binds the SQL exactly as sent. decodePageToken accepts -0; + 0 makes it 0.
+    // The token binds the SQL exactly as sent. + 0 turns a decoded -0 into 0.
     const offset = (pageToken === undefined ? 0 : decodePageToken(pageToken, sql)) + 0;
     if (offset > MAX_OFFSET) {
       draft.error = 'offset_limit';
